@@ -153,11 +153,23 @@ pub fn normalize_public_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     let parsed =
         url::Url::parse(trimmed).map_err(|e| format!("PUBLIC_URL is not a valid URL: {e}"))?;
-    if parsed.scheme() != "https" && parsed.scheme() != "http" {
-        return Err("PUBLIC_URL must use https (or http for local development)".into());
-    }
-    if parsed.host_str().is_none() {
-        return Err("PUBLIC_URL needs a host".into());
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "PUBLIC_URL needs a host".to_string())?;
+    match parsed.scheme() {
+        "https" => {}
+        "http" => {
+            let loopback = host.eq_ignore_ascii_case("localhost")
+                || host == "127.0.0.1"
+                || host == "::1"
+                || host == "[::1]";
+            if !loopback {
+                return Err(
+                    "PUBLIC_URL must use https unless it points at a loopback address".into(),
+                );
+            }
+        }
+        _ => return Err("PUBLIC_URL must use https".into()),
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err("PUBLIC_URL must not contain a query or fragment".into());
@@ -223,6 +235,8 @@ mod tests {
             normalize_public_url("https://music.example.com/").unwrap(),
             "https://music.example.com"
         );
+        assert!(normalize_public_url("http://127.0.0.1:8787").is_ok());
+        assert!(normalize_public_url("http://music.example.com").is_err());
         assert!(normalize_public_url("ftp://example.com").is_err());
     }
 

@@ -240,6 +240,12 @@ impl Hub {
         }
     }
 
+    /// Expire pending commands older than the timeout and notify requesters.
+    pub fn expire_pending(&self) {
+        let mut state = self.lock();
+        expire_pending_locked(&mut state);
+    }
+
     pub fn set_owner(&self, account_id: &str, device_id: &str) {
         self.lock()
             .owners
@@ -552,9 +558,14 @@ async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
     let (mut sender, mut receiver) = socket.split();
     let mut flood_window_start = Instant::now();
     let mut flood_count: u32 = 0;
+    let mut sweep = tokio::time::interval(Duration::from_secs(1));
+    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
+            _ = sweep.tick() => {
+                state.hub().expire_pending();
+            }
             outbound = out_rx.recv() => {
                 match outbound {
                     Some(message) => {
