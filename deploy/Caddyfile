@@ -1,0 +1,33 @@
+# Caddy terminates TLS and proxies to the backend over the private Docker network.
+# HARMONIA_DOMAIN and ACME_EMAIL come from the container environment (.env).
+#
+# Access logging is deliberately discarded: OAuth callback URLs and pairing
+# links contain short-lived codes/tokens in their query strings.
+
+{
+	admin off
+	email {$ACME_EMAIL}
+}
+
+{$HARMONIA_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	log {
+		output discard
+	}
+
+	reverse_proxy backend:8787 {
+		transport http {
+			read_timeout 30s
+			write_timeout 30s
+		}
+	}
+}

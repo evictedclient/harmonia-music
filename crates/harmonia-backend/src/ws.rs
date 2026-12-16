@@ -1,0 +1,917 @@
+//! Synchronisation WebSocket hub (`/v1/ws`).
+//!
+//! One authenticated connection per device (a newer connection replaces an
+//! older one). The hub keeps in-memory presence, tracks the last playback
+//! owner per account and routes remote-control commands with acknowledgements.
+
+use crate::auth::{authenticate_access_token, bearer_token, AuthDevice};
+use crate::db::{load_devices, now_ms};
+use crate::error::AppError;
+use crate::history::{sane_played_at, store_history_entry, validate_history_track};
+use crate::state::AppState;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::response::Response;
+use futures_util::stream::SplitSink;
+use futures_util::{SinkExt, StreamExt};
+use harmonia_protocol::{
+    ClientMessage, DeviceSummary, HarmoniaSettings, PlaybackSnapshot, PlayerCommand, ServerMessage,
+    MAX_WS_MESSAGE_BYTES, PROTOCOL_VERSION,
+};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+const PENDING_TIMEOUT: Duration = Duration::from_secs(15);
+const FLOOD_WINDOW: Duration = Duration::from_secs(10);
+const FLOOD_LIMIT: u32 = 120;
+
+#[derive(Debug)]
+struct ConnEntry {
+    conn_id: String,
+    tx: mpsc::UnboundedSender<ServerMessage>,
+}
+
+#[derive(Debug)]
+struct PendingCommand {
+    target_device: String,
+    created_at: Instant,
+}
+
+#[derive(Debug, Default)]
+struct HubState {
+    conns: HashMap<String, HashMap<String, ConnEntry>>,
+    owners: HashMap<String, String>,
+    pending: HashMap<(String, String, String), PendingCommand>,
+}
+
+#[derive(Debug, Default)]
+pub struct Hub {
+    state: Mutex<HubState>,
+}
+
+impl Hub {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HubState> {
+        match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /// Register a live connection. Returns `(conn_id, was_newly_online)`.
+    pub fn register(
+        &self,
+        account_id: &str,
+        device_id: &str,
+        tx: mpsc::UnboundedSender<ServerMessage>,
+    ) -> (String, bool) {
+        let conn_id = crate::db::new_id();
+        let mut state = self.lock();
+        let account = state.conns.entry(account_id.to_string()).or_default();
+        let was_offline = !account.contains_key(device_id);
+        // Dropping the replaced sender closes the old connection task.
+        account.insert(
+            device_id.to_string(),
+            ConnEntry {
+                conn_id: conn_id.clone(),
+                tx,
+            },
+        );
+        (conn_id, was_offline)
+    }
+
+    /// Remove a connection only if it is still the current one for the device.
+    /// Returns true when the device went offline.
+    pub fn unregister(&self, account_id: &str, device_id: &str, conn_id: &str) -> bool {
+        let mut state = self.lock();
+        let mut offline = false;
+        if let Some(account) = state.conns.get_mut(account_id) {
+            let matches = account
+                .get(device_id)
+                .is_some_and(|entry| entry.conn_id == conn_id);
+            if matches {
+                account.remove(device_id);
+                offline = true;
+                if account.is_empty() {
+                    state.conns.remove(account_id);
+                }
+            }
+        }
+        if offline {
+            if state
+                .owners
+                .get(account_id)
+                .is_some_and(|owner| owner == device_id)
+            {
+                state.owners.remove(account_id);
+            }
+            // Fail every pending command targeting the offline device.
+            let keys: Vec<(String, String, String)> = state
+                .pending
+                .iter()
+                .filter(|((account, _, _), pending)| {
+                    account == account_id && pending.target_device == device_id
+                })
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in keys {
+                if let Some(pending) = state.pending.remove(&key) {
+                    let (account, requester, command_id) = key;
+                    let _ = pending;
+                    if let Some(tx) = state
+                        .conns
+                        .get(&account)
+                        .and_then(|devices| devices.get(&requester))
+                        .map(|entry| entry.tx.clone())
+                    {
+                        let _ = tx.send(ServerMessage::CommandAck {
+                            command_id,
+                            ok: false,
+                            error: Some("target_offline".into()),
+                        });
+                    }
+                }
+            }
+        }
+        offline
+    }
+
+    /// Remove a device's connection (logout or revocation). Returns true when
+    /// a connection existed.
+    pub fn kick_device(&self, account_id: &str, device_id: &str) -> bool {
+        let mut state = self.lock();
+        let removed = state
+            .conns
+            .get_mut(account_id)
+            .and_then(|account| account.remove(device_id))
+            .is_some();
+        if state
+            .owners
+            .get(account_id)
+            .is_some_and(|owner| owner == device_id)
+        {
+            state.owners.remove(account_id);
+        }
+        let keys: Vec<(String, String, String)> = state
+            .pending
+            .iter()
+            .filter(|((account, requester, _), pending)| {
+                account == account_id
+                    && (requester == device_id || pending.target_device == device_id)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            if let Some(pending) = state.pending.remove(&key) {
+                let (account, requester, command_id) = key;
+                if requester != device_id && pending.target_device == device_id {
+                    if let Some(tx) = state
+                        .conns
+                        .get(&account)
+                        .and_then(|devices| devices.get(&requester))
+                        .map(|entry| entry.tx.clone())
+                    {
+                        let _ = tx.send(ServerMessage::CommandAck {
+                            command_id,
+                            ok: false,
+                            error: Some("target_offline".into()),
+                        });
+                    }
+                }
+            }
+        }
+        removed
+    }
+
+    pub fn is_online(&self, account_id: &str, device_id: &str) -> bool {
+        self.lock()
+            .conns
+            .get(account_id)
+            .is_some_and(|devices| devices.contains_key(device_id))
+    }
+
+    pub fn online_count(&self, account_id: &str) -> usize {
+        self.lock()
+            .conns
+            .get(account_id)
+            .map(HashMap::len)
+            .unwrap_or(0)
+    }
+
+    pub fn send_to(&self, account_id: &str, device_id: &str, msg: ServerMessage) -> bool {
+        let tx = {
+            let state = self.lock();
+            state
+                .conns
+                .get(account_id)
+                .and_then(|devices| devices.get(device_id))
+                .map(|entry| entry.tx.clone())
+        };
+        match tx {
+            Some(tx) => tx.send(msg).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Broadcast to every connection of the account except `exclude_device`.
+    pub fn broadcast(&self, account_id: &str, exclude_device: Option<&str>, msg: ServerMessage) {
+        let targets: Vec<mpsc::UnboundedSender<ServerMessage>> = {
+            let state = self.lock();
+            state
+                .conns
+                .get(account_id)
+                .map(|devices| {
+                    devices
+                        .iter()
+                        .filter(|(device_id, _)| exclude_device != Some(device_id.as_str()))
+                        .map(|(_, entry)| entry.tx.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        for tx in targets {
+            let _ = tx.send(msg.clone());
+        }
+    }
+
+    pub fn set_owner(&self, account_id: &str, device_id: &str) {
+        self.lock()
+            .owners
+            .insert(account_id.to_string(), device_id.to_string());
+    }
+
+    pub fn owner(&self, account_id: &str) -> Option<String> {
+        self.lock().owners.get(account_id).cloned()
+    }
+
+    /// True if no pending command already uses this (account, requester, id).
+    pub fn reserve_pending(
+        &self,
+        account_id: &str,
+        requester_device: &str,
+        command_id: &str,
+        target_device: &str,
+    ) -> bool {
+        let mut state = self.lock();
+        expire_pending_locked(&mut state);
+        let key = (
+            account_id.to_string(),
+            requester_device.to_string(),
+            command_id.to_string(),
+        );
+        if state.pending.contains_key(&key) {
+            return false;
+        }
+        state.pending.insert(
+            key,
+            PendingCommand {
+                target_device: target_device.to_string(),
+                created_at: Instant::now(),
+            },
+        );
+        true
+    }
+
+    pub fn cancel_pending(&self, account_id: &str, requester_device: &str, command_id: &str) {
+        self.lock().pending.remove(&(
+            account_id.to_string(),
+            requester_device.to_string(),
+            command_id.to_string(),
+        ));
+    }
+
+    /// Complete a pending command sent by `target_device`. Returns the
+    /// requester device id, if a matching pending command existed.
+    pub fn take_pending_result(
+        &self,
+        account_id: &str,
+        target_device: &str,
+        command_id: &str,
+    ) -> Option<String> {
+        let mut state = self.lock();
+        let key = state
+            .pending
+            .iter()
+            .find(|((account, _, id), pending)| {
+                account == account_id && id == command_id && pending.target_device == target_device
+            })
+            .map(|(key, _)| key.clone())?;
+        state.pending.remove(&key).map(|_| key.1)
+    }
+}
+
+fn expire_pending_locked(state: &mut HubState) {
+    let now = Instant::now();
+    let expired: Vec<(String, String, String)> = state
+        .pending
+        .iter()
+        .filter(|(_, pending)| now.duration_since(pending.created_at) >= PENDING_TIMEOUT)
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in expired {
+        if state.pending.remove(&key).is_some() {
+            let (account, requester, command_id) = key;
+            if let Some(tx) = state
+                .conns
+                .get(&account)
+                .and_then(|devices| devices.get(&requester))
+                .map(|entry| entry.tx.clone())
+            {
+                let _ = tx.send(ServerMessage::CommandAck {
+                    command_id,
+                    ok: false,
+                    error: Some("command_timeout".into()),
+                });
+            }
+        }
+    }
+}
+
+/// Broadcast `device_paired` (optional) + fresh `devices_changed` to an account.
+pub async fn broadcast_devices_changed(
+    state: &AppState,
+    account_id: &str,
+    paired: Option<DeviceSummary>,
+) {
+    let devices = match load_devices(state, account_id, None).await {
+        Ok(devices) => devices,
+        Err(err) => {
+            tracing::warn!(error = %err, "could not load devices for broadcast");
+            return;
+        }
+    };
+    if let Some(device) = paired {
+        state
+            .hub()
+            .broadcast(account_id, None, ServerMessage::DevicePaired { device });
+    }
+    state
+        .hub()
+        .broadcast(account_id, None, ServerMessage::DevicesChanged { devices });
+}
+
+// ---------------------------------------------------------------------------
+// Sync state persistence
+// ---------------------------------------------------------------------------
+
+pub struct StoredSyncState {
+    pub playback: Option<PlaybackSnapshot>,
+    pub playback_revision: u64,
+    pub settings: HarmoniaSettings,
+    pub settings_updated_at: i64,
+}
+
+pub async fn load_sync_state(
+    state: &AppState,
+    account_id: &str,
+) -> Result<StoredSyncState, AppError> {
+    let row = sqlx::query(
+        "SELECT playback_json, playback_revision, settings_json, settings_updated_at FROM sync_state WHERE account_id = ?",
+    )
+    .bind(account_id)
+    .fetch_optional(state.db())
+    .await?;
+    let Some(row) = row else {
+        return Ok(StoredSyncState {
+            playback: None,
+            playback_revision: 0,
+            settings: HarmoniaSettings::default(),
+            settings_updated_at: 0,
+        });
+    };
+    use sqlx::Row;
+    let playback_json: Option<String> = row.get("playback_json");
+    let playback = playback_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<PlaybackSnapshot>(raw).ok());
+    let revision: i64 = row.get("playback_revision");
+    let settings_json: Option<String> = row.get("settings_json");
+    let settings = settings_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<HarmoniaSettings>(raw).ok())
+        .unwrap_or_default()
+        .sanitized();
+    let settings_updated_at: i64 = row.get("settings_updated_at");
+    Ok(StoredSyncState {
+        playback,
+        playback_revision: revision.max(0) as u64,
+        settings,
+        settings_updated_at,
+    })
+}
+
+async fn persist_playback(
+    state: &AppState,
+    account_id: &str,
+    snapshot: &PlaybackSnapshot,
+) -> Result<u64, AppError> {
+    let json = serde_json::to_string(snapshot)?;
+    let revision: i64 = sqlx::query_scalar(
+        "INSERT INTO sync_state (account_id, playback_json, playback_revision, settings_updated_at) \
+         VALUES (?, ?, 1, 0) \
+         ON CONFLICT(account_id) DO UPDATE SET playback_json = excluded.playback_json, playback_revision = sync_state.playback_revision + 1 \
+         RETURNING playback_revision",
+    )
+    .bind(account_id)
+    .bind(&json)
+    .fetch_one(state.db())
+    .await?;
+    Ok(revision.max(0) as u64)
+}
+
+async fn persist_settings(
+    state: &AppState,
+    account_id: &str,
+    settings: &HarmoniaSettings,
+    updated_at: i64,
+) -> Result<(), AppError> {
+    let json = serde_json::to_string(settings)?;
+    sqlx::query(
+        "INSERT INTO sync_state (account_id, settings_json, settings_updated_at) VALUES (?, ?, ?) \
+         ON CONFLICT(account_id) DO UPDATE SET settings_json = excluded.settings_json, settings_updated_at = excluded.settings_updated_at",
+    )
+    .bind(account_id)
+    .bind(&json)
+    .bind(updated_at)
+    .execute(state.db())
+    .await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Upgrade + socket loop
+// ---------------------------------------------------------------------------
+
+pub async fn ws_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, AppError> {
+    let token =
+        bearer_token(&headers).ok_or_else(|| AppError::unauthorized("Sign in is required."))?;
+    let auth = authenticate_access_token(&state, &token).await?;
+    let ws = ws
+        .max_message_size(MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(MAX_WS_MESSAGE_BYTES);
+    Ok(ws.on_upgrade(move |socket| handle_socket(socket, state, auth)))
+}
+
+async fn send_direct(sender: &mut SplitSink<WebSocket, Message>, message: &ServerMessage) -> bool {
+    match serde_json::to_string(message) {
+        Ok(text) => sender.send(Message::Text(text.into())).await.is_ok(),
+        Err(err) => {
+            tracing::error!(error = %err, "failed to serialize server message");
+            true
+        }
+    }
+}
+
+async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
+    let account_id = auth.account_id.clone();
+    let device_id = auth.device_id.clone();
+    let now = now_ms();
+    db_touch_device(&state, &device_id, now).await;
+
+    let (tx, mut out_rx) = mpsc::unbounded_channel::<ServerMessage>();
+    let (conn_id, newly_online) = state.hub().register(&account_id, &device_id, tx.clone());
+
+    // Initial snapshot sent to this device.
+    let devices = match load_devices(&state, &account_id, Some(&device_id)).await {
+        Ok(devices) => devices,
+        Err(err) => {
+            tracing::error!(error = %err, "ws hello devices failed");
+            state.hub().unregister(&account_id, &device_id, &conn_id);
+            return;
+        }
+    };
+    let spotify = match state.db().acquire().await {
+        Ok(mut conn) => crate::db::spotify_profile(&mut conn, &account_id)
+            .await
+            .ok()
+            .flatten(),
+        Err(_) => None,
+    };
+    let stored = load_sync_state(&state, &account_id).await.ok();
+    let latest_revision = stored.as_ref().map(|s| s.playback_revision).unwrap_or(0);
+    let current_device = devices
+        .iter()
+        .find(|device| device.id == device_id)
+        .cloned()
+        .unwrap_or(DeviceSummary {
+            id: device_id.clone(),
+            name: auth.device_name.clone(),
+            platform: auth.platform,
+            online: true,
+            is_current: true,
+            created_at: 0,
+            last_seen_at: now,
+        });
+    let hello = ServerMessage::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        server_time: now,
+        account: auth.account.clone(),
+        spotify,
+        current_device,
+        devices,
+        latest_revision,
+    };
+    let sync_state = match stored {
+        Some(stored) => ServerMessage::SyncState {
+            playback: stored.playback.map(Box::new),
+            playback_revision: stored.playback_revision,
+            settings: stored.settings,
+            settings_updated_at: stored.settings_updated_at,
+        },
+        None => ServerMessage::SyncState {
+            playback: None,
+            playback_revision: 0,
+            settings: HarmoniaSettings::default(),
+            settings_updated_at: 0,
+        },
+    };
+    let _ = tx.send(hello);
+    let _ = tx.send(sync_state);
+
+    if newly_online {
+        state.hub().broadcast(
+            &account_id,
+            Some(&device_id),
+            ServerMessage::DeviceOnline {
+                device_id: device_id.clone(),
+                online: true,
+            },
+        );
+    }
+
+    let (mut sender, mut receiver) = socket.split();
+    let mut flood_window_start = Instant::now();
+    let mut flood_count: u32 = 0;
+
+    loop {
+        tokio::select! {
+            outbound = out_rx.recv() => {
+                match outbound {
+                    Some(message) => {
+                        if !send_direct(&mut sender, &message).await {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            inbound = receiver.next() => {
+                match inbound {
+                    Some(Ok(Message::Text(text))) => {
+                        if flood_window_start.elapsed() >= FLOOD_WINDOW {
+                            flood_window_start = Instant::now();
+                            flood_count = 0;
+                        }
+                        flood_count += 1;
+                        if flood_count > FLOOD_LIMIT {
+                            let _ = send_direct(&mut sender, &ServerMessage::Error {
+                                code: "rate_limited".into(),
+                                message: "Too many messages. Reconnect after a short pause.".into(),
+                            }).await;
+                            break;
+                        }
+                        let parsed: Result<ClientMessage, _> = serde_json::from_str(text.as_str());
+                        match parsed {
+                            Err(_) => {
+                                let _ = send_direct(&mut sender, &ServerMessage::Error {
+                                    code: "bad_request".into(),
+                                    message: "Message is not valid JSON for this protocol.".into(),
+                                }).await;
+                            }
+                            Ok(message) => {
+                                match process_client_message(&state, &auth, message).await {
+                                    Ok((direct, close)) => {
+                                        let mut failed = false;
+                                        for reply in direct {
+                                            if !send_direct(&mut sender, &reply).await {
+                                                failed = true;
+                                                break;
+                                            }
+                                        }
+                                        if failed || close {
+                                            break;
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let reply = ServerMessage::Error {
+                                            code: err.code,
+                                            message: err.message,
+                                        };
+                                        if !send_direct(&mut sender, &reply).await {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+
+    let went_offline = state.hub().unregister(&account_id, &device_id, &conn_id);
+    if went_offline {
+        state.hub().broadcast(
+            &account_id,
+            None,
+            ServerMessage::DeviceOnline {
+                device_id: device_id.clone(),
+                online: false,
+            },
+        );
+    }
+}
+
+async fn db_touch_device(state: &AppState, device_id: &str, now: i64) {
+    let _ = sqlx::query("UPDATE devices SET last_seen_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(device_id)
+        .execute(state.db())
+        .await;
+}
+
+fn valid_command_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b.is_ascii_whitespace())
+}
+
+fn valid_playback_uri(uri: &str, allow_any_spotify: bool) -> bool {
+    let trimmed = uri.trim();
+    if trimmed != uri || trimmed.len() > 300 || trimmed.len() < 12 {
+        return false;
+    }
+    if allow_any_spotify {
+        trimmed.starts_with("spotify:")
+    } else {
+        trimmed.starts_with("spotify:track:")
+    }
+}
+
+fn validate_command(command: &PlayerCommand) -> bool {
+    match command {
+        PlayerCommand::Play { uri } => uri
+            .as_deref()
+            .map(|u| valid_playback_uri(u, true))
+            .unwrap_or(true),
+        PlayerCommand::Seek { position_ms } => *position_ms <= 86_400_000,
+        PlayerCommand::SetVolume { volume } => *volume <= 100,
+        PlayerCommand::AddToQueue { uri } => valid_playback_uri(uri, false),
+        PlayerCommand::Pause
+        | PlayerCommand::Next
+        | PlayerCommand::Previous
+        | PlayerCommand::SetShuffle { .. }
+        | PlayerCommand::SetRepeat { .. }
+        | PlayerCommand::Activate
+        | PlayerCommand::Deactivate => true,
+    }
+}
+
+fn sanitize_snapshot(mut snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
+    // Bound the repeated lists so a single frame cannot bloat stored state.
+    snapshot.queue.previous.truncate(100);
+    snapshot.queue.upcoming.truncate(200);
+    if let Some(track) = snapshot.track.as_mut() {
+        if track.title.chars().count() > 300 {
+            track.title = track.title.chars().take(300).collect();
+        }
+    }
+    snapshot
+}
+
+/// Process one client message. Returns direct replies for the sender and a
+/// flag asking the socket loop to close.
+async fn process_client_message(
+    state: &AppState,
+    auth: &AuthDevice,
+    message: ClientMessage,
+) -> Result<(Vec<ServerMessage>, bool), AppError> {
+    let account_id = auth.account_id.as_str();
+    let device_id = auth.device_id.as_str();
+    match message {
+        ClientMessage::Ping { nonce } => Ok((vec![ServerMessage::Pong { nonce }], false)),
+        ClientMessage::RequestSync => {
+            let stored = load_sync_state(state, account_id).await?;
+            Ok((
+                vec![ServerMessage::SyncState {
+                    playback: stored.playback.map(Box::new),
+                    playback_revision: stored.playback_revision,
+                    settings: stored.settings,
+                    settings_updated_at: stored.settings_updated_at,
+                }],
+                false,
+            ))
+        }
+        ClientMessage::PlaybackState { snapshot } => {
+            let mut snapshot = sanitize_snapshot(snapshot);
+            let now = now_ms();
+            snapshot.owner_device_id = auth.device_id.clone();
+            snapshot.owner_device_name = auth.device_name.clone();
+            snapshot.updated_at = now;
+            let revision = persist_playback(state, account_id, &snapshot).await?;
+            snapshot.revision = revision;
+            state.hub().set_owner(account_id, device_id);
+            state.hub().broadcast(
+                account_id,
+                Some(device_id),
+                ServerMessage::PlaybackSnapshot {
+                    snapshot: Box::new(snapshot),
+                },
+            );
+            Ok((Vec::new(), false))
+        }
+        ClientMessage::RemoteCommand {
+            target_device_id,
+            command_id,
+            command,
+        } => {
+            if !valid_command_id(&command_id) {
+                return Ok((
+                    vec![ServerMessage::CommandAck {
+                        command_id,
+                        ok: false,
+                        error: Some("bad_request".into()),
+                    }],
+                    false,
+                ));
+            }
+            if !validate_command(&command) {
+                return Ok((
+                    vec![ServerMessage::CommandAck {
+                        command_id,
+                        ok: false,
+                        error: Some("invalid_command".into()),
+                    }],
+                    false,
+                ));
+            }
+            let requested_target = target_device_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|target| !target.is_empty());
+            if requested_target == Some(device_id) {
+                return Ok((
+                    vec![ServerMessage::CommandAck {
+                        command_id,
+                        ok: false,
+                        error: Some("bad_request".into()),
+                    }],
+                    false,
+                ));
+            }
+            let target = match requested_target {
+                Some(target) => target.to_string(),
+                None => match state.hub().owner(account_id) {
+                    Some(owner) if owner != device_id => owner,
+                    _ => {
+                        return Ok((
+                            vec![ServerMessage::CommandAck {
+                                command_id,
+                                ok: false,
+                                error: Some("target_offline".into()),
+                            }],
+                            false,
+                        ));
+                    }
+                },
+            };
+            if target == device_id {
+                return Ok((
+                    vec![ServerMessage::CommandAck {
+                        command_id,
+                        ok: false,
+                        error: Some("bad_request".into()),
+                    }],
+                    false,
+                ));
+            }
+            // Validate that the target belongs to this account and is online.
+            let target_exists: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM devices WHERE id = ? AND account_id = ? AND revoked_at IS NULL",
+            )
+            .bind(&target)
+            .bind(account_id)
+            .fetch_optional(state.db())
+            .await?;
+            if target_exists.is_none() || !state.hub().is_online(account_id, &target) {
+                return Ok((
+                    vec![ServerMessage::CommandAck {
+                        command_id,
+                        ok: false,
+                        error: Some("target_offline".into()),
+                    }],
+                    false,
+                ));
+            }
+            if !state
+                .hub()
+                .reserve_pending(account_id, device_id, &command_id, &target)
+            {
+                return Ok((
+                    vec![ServerMessage::CommandAck {
+                        command_id,
+                        ok: false,
+                        error: Some("bad_request".into()),
+                    }],
+                    false,
+                ));
+            }
+            let forwarded = ServerMessage::PlaybackCommand {
+                command_id: command_id.clone(),
+                from_device_id: device_id.to_string(),
+                from_device_name: auth.device_name.clone(),
+                command,
+            };
+            if !state.hub().send_to(account_id, &target, forwarded) {
+                state
+                    .hub()
+                    .cancel_pending(account_id, device_id, &command_id);
+                return Ok((
+                    vec![ServerMessage::CommandAck {
+                        command_id,
+                        ok: false,
+                        error: Some("target_offline".into()),
+                    }],
+                    false,
+                ));
+            }
+            Ok((Vec::new(), false))
+        }
+        ClientMessage::CommandResult {
+            command_id,
+            ok,
+            error,
+        } => {
+            let Some(requester) =
+                state
+                    .hub()
+                    .take_pending_result(account_id, device_id, &command_id)
+            else {
+                return Ok((Vec::new(), false));
+            };
+            let error = if ok {
+                None
+            } else {
+                Some(match error {
+                    Some(text) if !text.trim().is_empty() => {
+                        text.chars().take(200).collect::<String>()
+                    }
+                    _ => "command_failed".to_string(),
+                })
+            };
+            state.hub().send_to(
+                account_id,
+                &requester,
+                ServerMessage::CommandAck {
+                    command_id,
+                    ok,
+                    error,
+                },
+            );
+            Ok((Vec::new(), false))
+        }
+        ClientMessage::SettingsUpdate { settings } => {
+            let settings = settings.sanitized();
+            let now = now_ms();
+            persist_settings(state, account_id, &settings, now).await?;
+            state.hub().broadcast(
+                account_id,
+                Some(device_id),
+                ServerMessage::SettingsSnapshot {
+                    settings,
+                    updated_at: now,
+                },
+            );
+            Ok((Vec::new(), false))
+        }
+        ClientMessage::HistoryAppend { entry } => {
+            validate_history_track(&entry.track)?;
+            let (id, played_at) = store_history_entry(
+                state,
+                account_id,
+                device_id,
+                &auth.device_name,
+                &entry.track,
+                sane_played_at(entry.played_at, now_ms()),
+            )
+            .await?;
+            Ok((vec![ServerMessage::HistoryStored { id, played_at }], false))
+        }
+    }
+}
