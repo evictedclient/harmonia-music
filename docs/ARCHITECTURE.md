@@ -1,0 +1,238 @@
+# Harmonia — architecture
+
+## Goals
+
+- Fast native listening on Windows with Spotify Soloist as the playback engine.
+- A phone companion that logs in by scanning a QR code, controls the desktop in
+  real time, plays independently (Spotify app via Connect or local files), and
+  hands playback between devices without losing the position.
+- Real-time audio-reactive visuals with a small CPU and memory cost.
+- One lightweight backend that runs on a free Oracle Cloud VM.
+- Everything buildable from Windows: macOS GitHub runners produce the unsigned
+  sideloadable iOS IPA; no Mac, TestFlight or paid Apple account is required.
+
+## System map
+
+```
+                          ┌─────────────────────────────────────────┐
+                          │        Oracle Cloud VM / Docker          │
+                          │  harmonia-backend (Axum + SQLite + WS)   │
+                          │  Caddy: HTTPS + reverse proxy            │
+                          │  Spotify OAuth, encrypted token vault    │
+                          └───────┬──────────────────────────┬──────┘
+                    HTTPS + WSS   │                          │  HTTPS + WSS
+                ┌─────────────────┴────────┐      ┌──────────┴─────────────┐
+                │  Windows desktop         │      │  iPhone (Harmonia iOS) │
+                │  Tauri 2 + Rust          │      │  SwiftUI + Rust FFI    │
+                │  ┌────────────────────┐  │      │  QR scan → device token│
+                │  │ Web UI (TS/CSS)    │  │      │  Sync WS client        │
+                │  │ Canvas visualiser  │  │      │  Local AVAudioEngine   │
+                │  └───────┬────────────┘  │      │  Connect control via   │
+                │  Rust host: Soloist WS,  │      │  backend /me/player/*  │
+                │  backend WS, Spotify API,│      └──────────┬─────────────┘
+                │  WASAPI loopback, FFT    │                 │
+                │  ┌────────────────────┐  │                 │
+                │  │ Spotify Soloist.exe│  │                 │
+                │  │  (user supplied)   │  │                 │
+                │  └─────────┬──────────┘  │                 │
+                └────────────┼─────────────┘                 │
+                             │ WASAPI loopback                 │ optional:
+                             ▼                                 ▼ official app
+                        Speakers                     Spotify Connect device
+```
+
+### Components
+
+| Path | Language | Role |
+| --- | --- | --- |
+| `crates/harmonia-protocol` | Rust | REST/WS/settings/QR contracts only. No runtime dependencies. |
+| `crates/harmonia-core` | Rust | Pure playback logic: position interpolation, local queue with shuffle/repeat. Linked by desktop and iOS FFI. |
+| `crates/harmonia-spotify` | Rust | Typed Spotify Web API client (2026 surface), OAuth PKCE helpers, Soloist WebSocket client and event/command types. |
+| `crates/harmonia-audio` | Rust | FFT spectrum/waveform/beat analyser (`rustfft`) and Windows WASAPI loopback capture. Pure DSP builds on every platform. |
+| `crates/harmonia-backend` | Rust | Axum API, SQLite storage, pairing, OAuth broker, encrypted Spotify token vault, WebSocket hub. |
+| `crates/harmonia-ffi` | Rust | C ABI static library for iOS: pairing URI parsing, position maths, queue, FFT analyser. |
+| `apps/desktop/src-tauri` | Rust | Tauri 2 host: Soloist process manager, backend sync client, catalog proxy, visualiser emitter, keyring storage, audio capture control. |
+| `apps/desktop` | TypeScript/CSS | Harmonia UI (vanilla TS + Vite, no framework runtime), Canvas2D visualiser, dev-only fixture bridge. |
+| `apps/ios` | Swift/SwiftUI | QR scanner, sign-in, library/search, remote, player, devices, local player, visualiser. Linked with `libharmonia_ffi.a`. |
+| `deploy/` | Docker/YAML/docs | Oracle Cloud VM deployment: Dockerfile, Compose, Caddy, systemd/notes. |
+
+### Dependency graph
+
+```
+harmonia-protocol
+   ├── harmonia-core ─────────────┬── harmonia-ffi (staticlib for iOS)
+   │                              └── harmonia-desktop
+   ├── harmonia-spotify ──────────┬── harmonia-backend
+   │        (Web API + Soloist)   └── harmonia-desktop
+   ├── harmonia-audio (DSP; Windows loopback cfg-gated)
+   │        └── harmonia-ffi, harmonia-desktop
+   └── harmonia-backend ── HTTP/WSS ── desktop + iOS
+```
+
+No crate depends on another client. The backend never depends on desktop or
+iOS code. The iOS app only links `harmonia-ffi` (which depends on
+`harmonia-protocol`, `harmonia-core`, `harmonia-audio` with no network or
+Tokio runtime), keeping the IPA small and buildable on a macOS runner.
+
+## Data flows
+
+### Desktop playback
+1. User supplies their own `soloist.exe` path and API key (stored in Windows
+   Credential Manager). Harmonia starts it with `--ws 127.0.0.1:0`, private
+   data/cache directories and a device name.
+2. Rust reads `ws.addr` and `ws.port` from the data directory, connects to the
+   local WebSocket and mirrors Soloist events into `PlaybackSnapshot`.
+3. UI commands call Tauri `player_command`; Rust translates `PlayerCommand`
+   into Soloist commands (`set_repeat` becomes the two repeat switches).
+4. Rust also forwards Soloist state to the backend WS (`playback_state`).
+   The backend stamps owner/revision, persists it and broadcasts it.
+5. If the current playback owner is another device, `player_command` is sent
+   as a WS `remote_command` and the UI updates after the new snapshot arrives.
+
+### Windows visualisation
+- Audio capture thread uses WASAPI loopback on the default render device.
+  It receives the system mix (including Soloist) as float samples.
+- Samples feed a 2048-point Hann-windowed FFT. `harmonia-audio` outputs 64
+  log-spaced bands, a 128-point waveform, RMS, peak, beat flag and energy.
+- Frames are throttled to ~30 fps and emitted over Tauri events only while the
+  UI has enabled the visualiser. The canvas interpolates at display refresh.
+- Capture failure never stops playback. The UI shows "Visuals paused" with the
+  reason and keeps all controls working.
+- No audio is recorded, stored or uploaded.
+
+### Catalog and Spotify OAuth
+- The backend is the OAuth client. It uses Authorization Code + PKCE with a
+  confidential server-side exchange at `${PUBLIC_URL}/v1/auth/spotify/callback`.
+- Access and refresh tokens are encrypted at rest with XChaCha20-Poly1305
+  using a 256-bit master key from `HARMONIA_MASTER_KEY`.
+- Desktop and iOS never see Spotify tokens. They call the backend's
+  `/v1/catalog/*` endpoints with Harmonia bearer tokens; the backend maps
+  Spotify JSON to canonical models, caches reads briefly and degrades
+  gracefully when a Development Mode app lacks an endpoint.
+
+### Authentication and QR pairing
+- **Desktop sign-in:** `POST /v1/auth/device/start` → browser page →
+  Spotify OAuth → desktop polls `/v1/auth/device/poll` and receives a device
+  token pair. This is a standard device-authorization pattern with the Spotify
+  login performed in the browser; Spotify never sees a localhost redirect.
+- **QR pairing:** the signed-in desktop creates a 2-minute, single-use pairing
+  secret (`POST /v1/pairing/sessions`) and renders the returned QR (SVG).
+  The iOS app scans `harmonia://pair?...`, then calls
+  `POST /v1/pairing/claim` with the secret. The backend checks the secret
+  hash, expiry and single-use flag, then issues a new device token pair on
+  the same account. The QR contains no long-lived token. The desktop receives
+  `device_paired` over WS.
+- **Mobile fallback sign-in:** `POST /v1/auth/mobile/start` returns a Spotify
+  authorize URL; `ASWebAuthenticationSession` opens it, the backend redirects
+  to `harmonia://auth/callback?code=...`, and the app exchanges the one-time
+  code at `POST /v1/auth/mobile/exchange`.
+- Device tokens: 256 bits of randomness, prefixed (`hmn_at_`, `hmn_rt_`).
+  Only SHA-256 hashes are stored. Access tokens last one hour; refresh tokens
+  last 30 days and rotate on every use. Reuse of a rotated token revokes the
+  device's tokens.
+
+### Sync and remote control
+- One WebSocket per device at `/v1/ws`, authenticated with a bearer header.
+- Server sends `hello` then `sync_state` (last playback snapshot, revision and
+  settings).
+- The device that last published `playback_state` is the playback owner. The
+  backend never trusts a client-supplied owner id; it uses the authenticated
+  connection and stamps `owner_device_id`, `owner_device_name`, `updated_at`
+  and `revision`.
+- Remote commands are routed to an explicit target or the current owner. The
+  target executes the command against Soloist or Spotify Connect, publishes a
+  new snapshot, and sends `command_result`; the backend relays `command_ack`
+  to the controller. Offline targets get an immediate `target_offline` ack.
+- Settings use a single account document, last write wins by server receive
+  time; numeric fields are clamped. Clients adopt `settings_snapshot` unless
+  they have a pending local edit.
+- History entries are appended by the owner when a track starts. The backend
+  stores them and serves paginated reads at `GET /v1/history`.
+- Presence: in-memory map of account → device → live connection. DB stores
+  devices; `online` is computed from live connections. On connect/disconnect
+  the hub broadcasts `device_online`; on pairing/revocation it broadcasts
+  `devices_changed`.
+
+### Handoff and independent mobile playback
+- The backend proxies `GET /v1/player/devices` and
+  `POST /v1/playback/handoff` (`PUT /me/player` transfer) so a phone can move
+  the Spotify session between the desktop Soloist (visible as a Connect
+  device) and the iPhone's official Spotify app. Spotify Connect keeps the
+  position continuous.
+- To play on the phone without the desktop, the iOS app transfers to the
+  iPhone's Connect device and sends `/v1/player/play`, `/pause`, `/next`,
+  `/previous`, `/seek`, `/volume`, `/shuffle`, `/repeat`, `/player/queue`.
+  The backend proxies these to Spotify Web API with optional `device_id`.
+- For local files, iOS uses its own AVAudioEngine pipeline; no Spotify or
+  backend dependency is needed once signed in/paird for sync.
+
+## Storage (backend SQLite)
+
+| Table | Purpose |
+| --- | --- |
+| `accounts` | Harmonia account (id, display name, avatar, timestamps). One active Spotify link per account (or created on first Spotify login). |
+| `spotify_links` | account_id, Spotify user id, encrypted token bundle, scopes, updated_at. |
+| `devices` | id, account_id, name, platform, token hashes? Separate `device_tokens`. created_at, last_seen_at, revoked_at. |
+| `device_tokens` | id, device_id, token_hash, kind (access/refresh), expires_at, rotated_from, revoked_at, created_at. |
+| `oauth_states` | state hash, PKCE verifier (encrypted or short-lived), flow (device/mobile), return info, expires_at, consumed_at. |
+| `device_codes` | device_code_hash, user_code, device_name, platform, status, approved_account_id, expires_at, interval_secs, last_polled_at. |
+| `pairing_sessions` | id, account_id, secret_hash, created_by_device_id, expires_at, claimed_at, claimed_by_device_id, cancelled_at. |
+| `sync_state` | account_id PK, playback_json, playback_revision, settings_json, settings_updated_at. |
+| `history` | id, account_id, owner_device_id, owner_device_name, played_at, track_json. |
+| `mobile_exchange_codes` | code_hash, account_id, device_name, expires_at, consumed_at. |
+
+SQLite runs in WAL mode with foreign keys and a busy timeout. The DB file is
+the only persistent volume (`/data/harmonia.db`); backups are a file copy.
+
+## Security model
+
+- TLS terminates at Caddy; the backend only listens on the Docker network.
+- Secrets: only `HARMONIA_MASTER_KEY`, `SPOTIFY_CLIENT_SECRET`,
+  `SPOTIFY_CLIENT_ID`, `PUBLIC_URL` and optional admin settings come from env.
+  No secret is committed, logged or returned to clients. `.env` files are
+  ignored by git.
+- Tokens: 256-bit random, stored hashed with SHA-256, compared via DB lookup;
+  refresh tokens rotate with reuse detection. Raw pairing secrets and device
+  codes are never stored.
+- OAuth: server-side state (hashed) + PKCE S256 + exact redirect URI; state
+  expires and is single-use. HTML callback pages escape all dynamic values,
+  set CSP and `Cache-Control: no-store`.
+- Rate limits: per-IP limits on auth/pairing endpoints and per-device WS
+  message limits. Body size limit 128 KiB (REST), 256 KiB (WS).
+- Remote commands are validated against the target device's account and the
+  command schema; clients cannot set owner ids or forge history owners.
+- Desktop secrets (device token, Soloist key) live in Windows Credential
+  Manager through the `keyring` crate, never in settings JSON.
+- iOS tokens live in the Keychain (own app only, no access groups).
+- Visualiser audio stays in RAM in the capture thread; no files are written.
+- `.ipa` is unsigned; signing happens locally with the user's own Apple ID in
+  SideStore/AltStore/Sideloadly.
+
+## Performance decisions
+
+- Rust on every hot path: Soloist WS, sync WS, JSON, SQLite, FFT, WASAPI loopback.
+- Small UI runtime: vanilla TypeScript + Vite; no React/Vue runtime; fonts
+  and icons shipped locally; no external requests from the UI.
+- Analysis runs in a dedicated worker thread; FFT is 2048 points at 64 bands,
+  frames emitted at 30 fps and only while visible. Canvas DPR is capped at 2
+  and particle counts scale with area.
+- Backend: Tokio multi-thread, one SQLite connection pool, read-through cache
+  for catalog GETs (30–60 s TTL), concurrent home-feed fetches with timeouts,
+  partial results when Spotify refuses a section.
+- Playback position is interpolated locally from anchors; no polling loop.
+- Refresh tokens and catalog requests reuse a single reqwest client with
+  connection pooling and gzip.
+
+## Known platform limits (by design)
+
+1. Full Spotify tracks cannot stream inside Harmonia on iOS; the official
+   Spotify app plays them under Harmonia's Connect control.
+2. iOS cannot capture the official Spotify app's audio, so live FFT visuals
+   on iOS run for local files; Spotify playback shows an ambient visual.
+3. Soloist has no queue removal or arbitrary queue jump; Harmonia offers add
+   to queue, skip and play-uri (track selection).
+4. Windows visualisation captures the default output mix, not only Soloist.
+5. Soloist builds expire after 90 days; the desktop shows a clear renewal
+   message and exit code `10` handling.
+6. Development Mode Spotify apps are for personal use with an allowlist of
+   up to five users.

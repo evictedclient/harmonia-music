@@ -1,0 +1,97 @@
+# Harmonia
+
+A native music player, live visualiser and device ecosystem built around
+Spotify Soloist and the Spotify Web API. Rust is the primary language: the
+Windows host, backend, Spotify client, audio analysis and shared iOS core are
+all Rust.
+
+- **Windows desktop** — Tauri 2 + Rust + lightweight TypeScript UI. Plays
+  through the user's own Spotify Soloist daemon, renders real-time visuals from
+  WASAPI loopback audio with a Rust FFT analyser, and syncs through the backend.
+- **iPhone companion** — SwiftUI app with QR login/pairing, real-time remote
+  control, Spotify Connect handoff, independent playback through the official
+  Spotify app, and an offline local-file player with live FFT visualiser.
+- **Backend** — single-binary Axum + SQLite service that brokers Spotify OAuth,
+  encrypts tokens at rest, pairs devices by QR, syncs playback state, settings,
+  queues and history over WebSockets, and proxies Connect controls. Runs on a
+  small Oracle Cloud VM with Docker and Caddy.
+- **Automation** — GitHub Actions builds and tests Rust, packages the Windows
+  app, builds the backend image, and compiles an unsigned sideloadable iOS IPA
+  on a macOS runner. No Mac, TestFlight or paid Apple Developer account is
+  needed.
+
+Read [`docs/RESEARCH.md`](docs/RESEARCH.md) for the platform facts and limits
+that shaped the design, and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for
+the system design.
+
+## Repository layout
+
+```
+crates/
+  harmonia-protocol/   REST, WS, settings and QR-pairing contracts
+  harmonia-core/       position interpolation + queue logic (desktop & iOS)
+  harmonia-spotify/    2026 Spotify Web API client, OAuth helpers, Soloist WS
+  harmonia-audio/      FFT analyser (all platforms) + WASAPI loopback (Windows)
+  harmonia-backend/    Axum API, SQLite, sync hub, OAuth broker
+  harmonia-ffi/        C ABI static library for iOS
+apps/
+  desktop/             Windows app: Vite/TS UI + src-tauri Rust host
+  ios/                 SwiftUI companion app (XcodeGen project)
+deploy/                Oracle Cloud Docker/Caddy/systemd deployment
+docs/                  research, architecture, API contract, design, guides
+.github/workflows/     CI, Windows build, iOS IPA, backend image
+```
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [`docs/SETUP.md`](docs/SETUP.md) | Prerequisites, Spotify developer app, local development |
+| [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Oracle Cloud VM, Docker, Caddy, GitHub image builds |
+| [`docs/SIDELOADING.md`](docs/SIDELOADING.md) | Build and install the IPA with SideStore, AltStore or Sideloadly |
+| [`docs/USAGE.md`](docs/USAGE.md) | Everyday use, Soloist setup, remote control, handoff, visualiser |
+| [`docs/API.md`](docs/API.md) | REST/WebSocket/pairing contract |
+| [`docs/DESIGN.md`](docs/DESIGN.md) | Tide-line instrument design system |
+| [`docs/SECURITY.md`](docs/SECURITY.md) | Threat model, secrets, token handling, reporting |
+| [`docs/DESKTOP_BRIDGE.md`](docs/DESKTOP_BRIDGE.md) | Tauri commands, events and UI bridge |
+
+## Quick start (Windows development)
+
+```powershell
+# 1. Backend (terminal 1)
+copy .env.example .env       # fill in Spotify credentials and HARMONIA_MASTER_KEY
+cargo run -p harmonia-backend
+
+# 2. Desktop UI in a browser with the dev fixture (terminal 2, design preview)
+cd apps/desktop
+npm install
+npm run dev                  # http://127.0.0.1:1420
+
+# 3. Packaged desktop app (terminal 2)
+cd apps/desktop
+npm run tauri dev
+```
+
+See [`docs/SETUP.md`](docs/SETUP.md) for generating keys, registering the
+Spotify redirect URI and getting your own Spotify Soloist build.
+
+## Important platform facts
+
+- **Spotify Premium is required** for the Spotify developer app (Development
+  Mode), Soloist playback and mobile Connect control. Soloist API keys are
+  personal: generate your own; Harmonia never embeds or shares one.
+- **Soloist is not bundled.** Download it from Spotify and point Harmonia at
+  the executable. Builds expire 90 days after their build date.
+- **iOS cannot stream full Spotify tracks in a third-party app.** Mobile
+  playback uses the official Spotify app via Connect, controlled by Harmonia.
+  Harmonia's built-in local-file player plays audio you own.
+- **Audio-reactive visuals** use system-output loopback on Windows. On iOS,
+  live FFT visuals run for local files; Spotify playback shows an ambient
+  visual because iOS does not allow capturing another app's audio.
+- **Sideloaded builds are unsigned here.** SideStore, AltStore or Sideloadly
+  signs on your device with your free Apple ID (7-day expiry, 3-app limit).
+
+## License
+
+MIT. Harmonia is an unofficial client and is not affiliated with or endorsed
+by Spotify. Spotify and Spotify Soloist are trademarks of Spotify AB.
