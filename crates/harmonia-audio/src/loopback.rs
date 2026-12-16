@@ -1,0 +1,79 @@
+//! WASAPI loopback capture handle and platform dispatch.
+//!
+//! `start_loopback` spawns a dedicated capture thread. That thread owns its
+//! COM apartment and audio client, feeds mono samples into an [`Analyzer`],
+//! and calls `on_frame` at roughly 30 frames per second. Dropping or calling
+//! [`LoopbackHandle::stop`] asks the thread to exit and joins it.
+
+use crate::{AnalyzerConfig, AudioError, SpectrumFrame};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+/// A running loopback capture thread.
+pub struct LoopbackHandle {
+    stop: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl LoopbackHandle {
+    #[cfg(target_os = "windows")]
+    pub(crate) fn new(stop: Arc<AtomicBool>, running: Arc<AtomicBool>, join: JoinHandle<()>) -> Self {
+        Self {
+            stop,
+            running,
+            join: Some(join),
+        }
+    }
+
+    /// Ask the capture thread to stop and wait for it to exit.
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    /// True while the capture thread is active and no stop was requested.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst) && !self.stop.load(Ordering::SeqCst)
+    }
+
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for LoopbackHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Start capturing the default Windows audio output (system mix) and invoke
+/// `on_frame` at about 30 fps.
+///
+/// Returns once the capture device is initialized and running, or with an
+/// [`AudioError`] when no output device exists, COM/WASAPI fails, or the
+/// platform is not Windows.
+///
+/// The callback runs on the capture thread. Keep it short (for example,
+/// forwarding frames through a channel or emitting an event). Avoid blocking
+/// there: stopping the handle waits for the current callback to return.
+#[cfg(target_os = "windows")]
+pub fn start_loopback(
+    config: AnalyzerConfig,
+    on_frame: impl FnMut(SpectrumFrame) + Send + 'static,
+) -> Result<LoopbackHandle, AudioError> {
+    crate::loopback_windows::start(config, on_frame)
+}
+
+/// Loopback capture is only implemented on Windows; the DSP is portable.
+#[cfg(not(target_os = "windows"))]
+pub fn start_loopback(
+    _config: AnalyzerConfig,
+    _on_frame: impl FnMut(SpectrumFrame) + Send + 'static,
+) -> Result<LoopbackHandle, AudioError> {
+    Err(AudioError::UnsupportedPlatform)
+}
