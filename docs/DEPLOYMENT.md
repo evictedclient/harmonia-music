@@ -103,7 +103,7 @@ the backend container, published on loopback, and add a site block to the
 host Caddy. The repo includes `deploy/docker-compose.host-caddy.yml` for this.
 
 1. Configure `~/harmonia/.env` (mode 600) with `PUBLIC_URL=https://<domain>`,
-   `HARMONIA_DOMAIN=<domain>`, `HARMONIA_IMAGE_TAG=0.1.0`, the Spotify keys and
+   `HARMONIA_DOMAIN=<domain>`, `HARMONIA_IMAGE_TAG=0.2.0`, the Spotify keys and
    a `HARMONIA_MASTER_KEY` from `openssl rand -base64 32`.
 2. Add the site block to the host Caddyfile. Back up first, append once, then
    validate and reload:
@@ -243,8 +243,9 @@ live on Oracle Cloud on 2026-12-17: Let's Encrypt TLS, HTTP→HTTPS redirect,
 `/healthz`, `/v1/meta` (`spotify_configured: true` after adding the Spotify
 credentials with `~/set-harmonia-spotify.sh`), `/device`, security headers, and
 isolation of the backend port from the internet. The owner confirmed live
-sign-in and device pairing work. The deployed backend is still v0.1.0; after
-upgrading to v0.2.0, redeploy it with the shared-host override commands above
-so the visualizer relay, device disconnect cleanup and ghost-session handling
-are live. Rebuild the multi-arch image from the tagged commit first (the
-backend image workflow publishes image tags `X.Y.Z`, `X.Y`, `latest`, `main`).
+sign-in and device pairing work. The deployed backend was upgraded to v0.2.0
+on 2026-12-17 from `main` commit `c9a274a` using the shared-host override;
+`/healthz` and `/v1/meta` report `version: "0.2.0"` and the container is
+healthy. The backend image workflow publishes tags `X.Y.Z`, `X.Y`, `latest`
+and `main`; it serializes runs and builds `linux/amd64` and `linux/arm64` on
+native runners to avoid QEMU timeouts and shared-cache races.

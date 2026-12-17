@@ -2,10 +2,23 @@
 
 Updated: 2026-12-17
 
-## Working tree: 0.2.0 (uncommitted, not released)
+## Release v0.2.0
 
-- Request: make the iPhone visualizer match the PC, add easy device disconnect,
-  add auto-updates, and fix remaining gaps from the original brief.
+- Released as a normal (non-prerelease) GitHub release on 2026-12-17:
+  <https://github.com/evictedclient/harmonia-music/releases/tag/v0.2.0>
+  (tag `v0.2.0` on `main`, commit `c9a274a`). `/releases/latest` redirects to
+  `v0.2.0` and `/releases/latest/download/latest.json` resolves.
+- Attached assets verified: `Harmonia-0.2.0-unsigned.ipa` (2,473,258 bytes,
+  SHA-256 `772262a5da4ac12d2fbf2ec0822c1fcf81403467e7880343b978c541e0cd7e7d`;
+  contains `Payload/Harmonia.app`, `Info.plist` reports 0.2.0 build 2),
+  `Harmonia_0.2.0_x64-setup.exe` (5,017,947 bytes),
+  `Harmonia_0.2.0_x64-setup.exe.sig` (436 bytes), `latest.json` (904 bytes),
+  `Harmonia-windows-portable.zip` (7,435,224 bytes) and `Harmonia.exe`
+  (20,578,304 bytes). Asset URLs return 200; the `latest.json` Windows entry
+  has version 0.2.0, the `v0.2.0` installer URL and a signature equal to the
+  uploaded `.sig`. A local signed `npm run tauri build` with
+  `TAURI_SIGNING_PRIVATE_KEY` also produced a signed installer and `.sig`,
+  confirming the signing setup before tagging.
 - Visualizer relay: `harmonia-protocol` adds `visualizer_watch`,
   `visualizer_watch_state`, `visualizer_frame` (64 bands, 128 waveform values,
   rms/peak/beat/energy/sample_rate; no audio). Backend tracks watchers per
@@ -18,11 +31,11 @@ Updated: 2026-12-17
   playback owner (new owners are notified on handoff) and the iPhone accepts
   frames only from the current playback owner. The iPhone only requests frames
   while Now Playing is visible, the app is active and the PC owns a playing
-  track. The iPhone
-  visualizer is a faithful Swift port of `apps/desktop/src/visualizer.ts`
-  (five modes, palettes, smoothing, beat pulse, mirror, reduced motion) and
-  shows `Live from <PC>`, `Live FFT · local file`, waiting or ambient badges.
-- Disconnect flow: desktop Devices modal and iPhone Devices screen now show
+  track. The iPhone visualizer is a faithful Swift port of
+  `apps/desktop/src/visualizer.ts` (five modes, palettes, smoothing, beat
+  pulse, mirror, reduced motion) and shows `Live from <PC>`,
+  `Live FFT · local file`, waiting or ambient badges.
+- Disconnect flow: desktop Devices modal and iPhone Devices screen show
   Disconnect buttons for other devices and Sign out for the current device,
   each with confirmation. Backend revocation closes live sockets and cleans
   watchers; desktop/iOS detect a missing self in `devices_changed`, clear the
@@ -32,27 +45,36 @@ Updated: 2026-12-17
   `tauri.conf.json`, endpoint
   `https://github.com/evictedclient/harmonia-music/releases/latest/download/latest.json`);
   checks after 8 s and every 6 h, auto-installs and relaunches, plus manual
-  Check for updates / Install and restart in Settings → Account. Release
-  workflow signs the NSIS build, collects `.sig`, generates `latest.json` via
-  `scripts/make-updater-manifest.mjs`, verifies tag/version match and publishes
-  normal (non-prerelease) releases. iOS adds `Core/UpdateChecker.swift` and a
-  Settings → Updates section with release notes, release page and IPA links;
-  sideloaded iOS apps cannot self-replace.
+  Check for updates / Install and restart in Settings → Account. The Windows
+  release workflow signs the NSIS build, collects `.sig`, generates
+  `latest.json` via `scripts/make-updater-manifest.mjs`, verifies tag/version
+  match and publishes normal (non-prerelease) releases. iOS adds
+  `Core/UpdateChecker.swift` and a Settings → Updates section with release
+  notes, release page and IPA links; sideloaded iOS apps cannot self-replace.
 - 0.2.0 version bump across Cargo workspace/lockfile, desktop package/lockfile,
   `tauri.conf.json`, app defaults/fixtures and iOS `project.yml` (build 2).
-  Hardcoded user agents now derive from the app version. iOS workflow verifies
-  the tag against `MARKETING_VERSION`; both release workflows refuse mismatch.
+  Hardcoded user agents derive from the app version. iOS workflow verifies the
+  tag against `MARKETING_VERSION`; both release workflows refuse mismatch.
 - Docs updated: `API.md`, `ARCHITECTURE.md`, `DESIGN.md`, `USAGE.md`,
   `SETUP.md`, `DEPLOYMENT.md`, `SIDELOADING.md`, `DESKTOP_BRIDGE.md`, README.
 - Checks: `cargo test --locked --workspace --exclude harmonia-desktop` passed
   (107 tests: protocol 14, core 14, Spotify 18 + 5 mock API, audio 18, FFI 7,
   backend 16 unit + 15 integration); `cargo check --locked -p harmonia-desktop`
-  passed; desktop `npm run build` passed; manifest script syntax and sample
-  output validated; workflow YAML parsed. Swift was not compiled locally (no
-  macOS/Xcode on this PC) and the new updater/relay/disconnect flows were not
-  tested end to end: the live backend is still 0.1.0 and no v0.2.0 release
-  exists yet. A v0.2.0 redeploy is needed for live visualizer mirroring and
-  disconnect handling.
+  and desktop `npm run build` passed; workflow YAML and manifest script
+  validated; local signed Tauri build produced the installer and `.sig`.
+  GitHub runs on `c9a274a`: CI `50154442822`, iOS `50154449615` and Windows
+  `50154449236` passed. The iOS run compiled the Swift app and packed the IPA;
+  the Windows run built, signed and attached the installer, `.sig`, portable
+  zip, `Harmonia.exe` and `latest.json`. The backend tag run `50154449661`
+  first hit the 45-minute job timeout while the concurrent `main` run
+  `50154442781` failed with a Docker cache unpack race. Rerun attempt 2 of the
+  tag run succeeded and published multi-arch `0.2.0` and `0.2` images (digest
+  `sha256:f437756d…314e86`, `linux/amd64` + `linux/arm64`). Follow-up commit
+  `3bb815c` replaced the image workflow with native `linux/amd64` and
+  `linux/arm64` jobs and a concurrency group; main run `50173348316` passed
+  in about 3 minutes and updated `latest`/`main` to digest
+  `sha256:596f3d6d…082fa5` (same backend source). The release page covers
+  both the Windows and iPhone builds.
 
 ## Release v0.1.0
 
@@ -71,25 +93,31 @@ Updated: 2026-12-17
 
 ## Live deployment
 
-- Backend `0.1.0` is live on the owner's Oracle Cloud ARM VM (Ubuntu 24.04,
+- Backend `0.2.0` is live on the owner's Oracle Cloud ARM VM (Ubuntu 24.04,
   `132.145.26.29`) behind the existing host Caddy. Only the backend container
   runs, published on `127.0.0.1:8788` through the shared-host override
   `deploy/docker-compose.host-caddy.yml`, so the host Caddy sites on 80/443
   stay untouched. The runbook is the "Shared host with existing Caddy" section
   of `docs/DEPLOYMENT.md`.
+- Deployed 2026-12-17 from server clone `~/harmonia` clean on `main` at
+  `c9a274a`: pulled `ghcr.io/evictedclient/harmonia-music-backend:0.2.0`
+  (index digest `sha256:f437756d…314e86`), recreated only the backend container
+  and confirmed it healthy. The server `.env` (mode 600) has
+  `HARMONIA_IMAGE_TAG=0.2.0`; a mode-600 pre-deploy copy is at
+  `~/harmonia-backups/harmonia-env-20261217-pre-0.2.0.bak`.
 - Public URL uses an sslip.io hostname that resolves to the VM; the host Caddy
-  site block has a Let's Encrypt certificate. Verified from the internet:
-  `/healthz` 200 (`version: "0.1.0"`) with security headers, `/v1/meta` with
-  `protocol_version: 1` and `spotify_configured: true`, `/device` sign-in page,
-  HTTP 308 to HTTPS, existing host sites still up, and port 8788 not reachable
-  publicly.
+  site block has a Let's Encrypt certificate. Verified from the internet after
+  the 0.2.0 deploy: `/healthz` 200 (`{"status":"ok","version":"0.2.0"}`)
+  with security headers, `/v1/meta` reports `version: 0.2.0`,
+  `protocol_version: 1` and `spotify_configured: true`, `/device` returns the
+  sign-in page, HTTP redirects 308 to HTTPS, existing host sites
+  `hexiumtrades.pp.ua` (200) and `octanetrades.pp.ua` (302) stayed up, Caddy is
+  active, and the backend listens only on `127.0.0.1:8788`.
 - Server `.env` is mode 600 with a generated 32-byte `HARMONIA_MASTER_KEY` and
   Spotify client credentials added with `~/set-harmonia-spotify.sh` (redirect
   URI `https://harmonia.132.145.26.29.sslip.io/v1/auth/spotify/callback`).
-  The owner confirmed live Spotify sign-in and device pairing work. Initial
-  data-volume and `.env` backups are in `~/harmonia-backups` (mode 700). The
-  server clone is still on the 0.1.0 code; the 0.2.0 backend changes are not
-  deployed yet.
+  The owner confirmed live Spotify sign-in and device pairing work on 0.1.0.
+  Data-volume and `.env` backups are in `~/harmonia-backups` (mode 700).
 
 ## Done and merged on `main`
 
@@ -122,40 +150,58 @@ Updated: 2026-12-17
 - [x] CI/CD workflows: Linux Rust tests, desktop UI build, Windows desktop
       check, macOS unsigned IPA build + release attachment, Windows release
       build, multi-arch backend image to GHCR.
+- [x] 0.2.0: PC→iPhone visualizer relay and matching Swift visualizer,
+      Disconnect/Sign out flows with ghost-session cleanup, signed desktop
+      auto-updater with `latest.json`, iOS release checker, normal `v0.2.0`
+      GitHub release and live backend 0.2.0 deploy on Oracle Cloud.
 
 ## Verified
 
-- `cargo test --locked --workspace --exclude harmonia-desktop`: 104 tests pass
-  (protocol 13, core 14, Spotify 18 + 5 mock API, audio 18, FFI 7, backend 16
-  unit + 13 integration).
+- `cargo test --locked --workspace --exclude harmonia-desktop`: 107 tests pass
+  (protocol 14, core 14, Spotify 18 + 5 mock API, audio 18, FFI 7, backend 16
+  unit + 15 integration).
 - `cargo check --locked -p harmonia-desktop`, desktop `npm run build` and the
-  production fixture-leak check pass; GitHub CI (Linux + Windows jobs) passes.
-- iOS workflow compiles the Rust static library and Swift app on a macOS 15
-  runner, packs `Payload/Harmonia.app` into an unsigned IPA and uploads the
-  artifact. The `v0.1.0` tag run's tag-only release job attached
-  `Harmonia-0.1.0-unsigned.ipa` to the GitHub prerelease (run `50095944075`).
-- Windows release workflow built the Tauri app + NSIS installer, created the
-  portable zip with PowerShell `Compress-Archive`, and attached all three
-  assets to the prerelease (run `50095944102`).
-- Backend image workflow built and pushed the multi-arch image
-  (`linux/amd64`, `linux/arm64`) to GHCR with tags `0.1.0`, `0.1`, `latest`
-  (tag run `50095944103`).
-- Live Oracle Cloud deployment: HTTPS certificate valid to 2027-03-17;
-  `/healthz`, `/v1/meta`, `/device` and HTTP→HTTPS redirect verified from outside;
-  existing host sites `hexiumtrades.pp.ua` (200) and `octanetrades.pp.ua` (302)
-  stayed available.
+  production fixture-leak check pass; GitHub CI `50154442822` passes.
+- Local signed `npm run tauri build` produced `Harmonia_0.2.0_x64-setup.exe`
+  and its `.sig`; the public release assets, `.sig`/`latest.json` signature
+  match, non-prerelease status and `/releases/latest` redirect were verified.
+- iOS tag run `50154449615` compiled the Rust static library and Swift app on
+  the macOS runner and attached `Harmonia-0.2.0-unsigned.ipa` (verified 0.2.0
+  build 2 from `Info.plist`). Windows tag run `50154449236` built the signed
+  NSIS installer, portable zip, `Harmonia.exe` and `latest.json`.
+- Backend tag run `50154449661` (rerun attempt 2) built and pushed the
+  multi-arch `0.2.0`/`0.2` image (`linux/amd64`, `linux/arm64`, digest
+  `sha256:f437756d…314e86`). The first tag attempt hit the 45-minute job
+  timeout and the concurrent `main` attempt failed with a Docker cache unpack
+  race. Follow-up commit `3bb815c` replaced the workflow with native
+  `linux/amd64`/`linux/arm64` jobs and a concurrency group; main run
+  `50173348316` passed in about 3 minutes and `latest`/`main` now point to
+  digest `sha256:596f3d6d…082fa5` (same backend source).
+- Release page updated to cover both Windows installer/updater and iPhone IPA;
+  CI workflow fixes for portable-zip/`latest.json` workflow artifacts were
+  committed in `3bb815c` and passed CI run `50173348588`.
+- Live Oracle Cloud deployment runs backend 0.2.0: `/healthz` 200
+  (`version: "0.2.0"`) with security headers, `/v1/meta` reports 0.2.0 with
+  `protocol_version: 1` and `spotify_configured: true`, `/device` responds,
+  HTTP→HTTPS 308 works, container is healthy and existing host sites
+  `hexiumtrades.pp.ua` (200) and `octanetrades.pp.ua` (302) stayed available;
+  HTTPS certificate valid to 2027-03-17.
 - Local Windows debug/release builds and a WASAPI loopback capture smoke test
   were run earlier; see `docs/SETUP.md`.
 
-## Not verified locally (needs hardware/CI/live deploy)
+## Not verified locally (needs hardware/live testing)
 
-- Live Spotify sign-in and pairing were confirmed by the owner; catalogue,
-  playback and playlist/library mutations have not been exercised end to end.
+- Live Spotify sign-in and pairing were confirmed by the owner; 0.2.0 catalogue,
+  playback, playlist/library mutations and visualizer mirroring on a physical
+  PC + iPhone have not been exercised end to end.
 - Soloist playback (user-supplied Soloist binary and API key not present).
-- 0.2.0 visualizer mirroring between PC and physical iPhone, Disconnect on both
-  apps, desktop auto-update install/relaunch, and iOS update checker have not
-  been run end to end. Live backend must be redeployed at 0.2.0 and a normal
-  v0.2.0 GitHub release published first; iOS Swift must compile on macOS CI.
+- 0.2.0 visualizer mirroring between PC and physical iPhone, Disconnect/Sign
+  out on both apps, desktop update check and auto-update install/relaunch, and
+  iOS Settings → Updates have not been run end to end on devices. The backend
+  is live at 0.2.0 and the normal v0.2.0 release is published for that test;
+  observing an actual desktop auto-update install needs a newer release.
+- iOS Swift compiles on the macOS CI runner and the workflow packs/uploads the
+  unsigned IPA, but no simulator or device UI run was done locally.
 - Hand-driven desktop UI click-through; automated builds and screenshots exist,
   but the current release was not clicked through end to end.
 - Local Docker/Caddy run on Windows (no local Docker daemon). The live
