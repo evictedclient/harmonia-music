@@ -61,6 +61,11 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+      - name: Create portable zip
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: Compress-Archive -Path artifacts/Harmonia.exe -DestinationPath Harmonia-windows-portable.zip -Force
+
       - name: Attach Windows build to GitHub Release (tags)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -69,9 +74,18 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          zip -q -j Harmonia-windows-portable.zip artifacts/Harmonia.exe
           NOTES="Harmonia ${TAG} for Windows x64. Includes the NSIS installer and a portable executable. Requires your own Spotify Soloist build and API key, plus a Harmonia backend."
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Harmonia ${TAG}" --notes "$NOTES" --prerelease || gh release view "$TAG" >/dev/null
-          fi
+          attempt=0
+          until gh release view "$TAG" >/dev/null 2>&1; do
+            if gh release create "$TAG" --title "Harmonia ${TAG}" --notes "$NOTES" --prerelease; then
+              break
+            fi
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 6 ]; then
+              echo "Could not create or find GitHub Release ${TAG}."
+              gh release view "$TAG" || true
+              exit 1
+            fi
+            sleep 5
+          done
           gh release upload "$TAG" artifacts/*.exe Harmonia-windows-portable.zip --clobber

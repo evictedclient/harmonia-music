@@ -138,12 +138,30 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          IPA="dist/Harmonia-unsigned.ipa"
-          test -f "$IPA"
           test -n "$ARTIFACT_NAME"
+          IPA="dist/${ARTIFACT_NAME}"
+          mv dist/Harmonia-unsigned.ipa "$IPA"
+          test -f "$IPA"
           NOTES="Unsigned, sideloadable iOS build of Harmonia ${TAG}. Compiled with no Apple account. Sign on your device with SideStore, AltStore or Sideloadly and your own Apple ID. Free Apple IDs expire after 7 days. See docs/SIDELOADING.md."
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Harmonia ${TAG}" --notes "$NOTES" --prerelease || gh release view "$TAG" >/dev/null
-          fi
-          gh release edit "$TAG" --prerelease
-          gh release upload "$TAG" "${IPA}#${ARTIFACT_NAME}" --clobber
+          attempt=0
+          until gh release view "$TAG" >/dev/null 2>&1; do
+            if gh release create "$TAG" --title "Harmonia ${TAG}" --notes "$NOTES" --prerelease; then
+              break
+            fi
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 6 ]; then
+              echo "Could not create or find GitHub Release ${TAG}."
+              gh release view "$TAG" || true
+              exit 1
+            fi
+            sleep 5
+          done
+          attempt=0
+          until gh release upload "$TAG" "$IPA" --clobber; do
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 6 ]; then
+              echo "Could not upload ${ARTIFACT_NAME} to ${TAG}."
+              exit 1
+            fi
+            sleep 5
+          done
