@@ -145,6 +145,7 @@ host Caddy. The repo includes `deploy/docker-compose.host-caddy.yml` for this.
   cd ~/harmonia/deploy
   TS=$(date +%F-%H%M)
   COMPOSE="docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.host-caddy.yml"
+  mkdir -p ~/harmonia-backups && chmod 700 ~/harmonia-backups
   $COMPOSE stop backend
   docker run --rm -v harmonia_harmonia-data:/data:ro \
     -v "$HOME/harmonia-backups:/backup" alpine sh -c \
@@ -154,8 +155,9 @@ host Caddy. The repo includes `deploy/docker-compose.host-caddy.yml` for this.
   chmod 600 ~/harmonia-backups/*.bak
   ```
 
-  Copy the backups off the VM. The `.bak` file contains the Spotify secret and
-  master key: keep it in a password manager, never in the repository or vault.
+  Copy the backups off the VM. The `.bak` file contains the master key and,
+  once Spotify is configured, the Spotify secret: keep it in a password
+  manager, never in the repository or vault.
 
 ## Spotify dashboard alignment
 
@@ -189,7 +191,8 @@ Shared host with an existing Caddy: use the override and start only `backend`
 
 ```bash
 cd ~/harmonia
-git pull
+git checkout main
+git pull --ff-only
 cd deploy
 docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.host-caddy.yml pull backend
 docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.host-caddy.yml up -d backend

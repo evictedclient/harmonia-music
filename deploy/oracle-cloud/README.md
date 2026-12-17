@@ -244,6 +244,7 @@ file is consistent):
 ```bash
 cd ~/harmonia/deploy
 mkdir -p ~/harmonia-backups
+chmod 700 ~/harmonia-backups
 docker compose --env-file ../.env stop backend
 docker run --rm \
   -v harmonia_harmonia-data:/data:ro \
