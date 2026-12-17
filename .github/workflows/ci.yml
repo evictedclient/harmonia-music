@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  rust-tests:
+    name: Rust tests (Linux, desktop excluded)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-rust
+      - name: Test shared crates and backend
+        run: >
+          cargo test --locked
+          -p harmonia-protocol
+          -p harmonia-core
+          -p harmonia-audio
+          -p harmonia-ffi
+          -p harmonia-spotify
+          -p harmonia-backend
+
+  desktop-ui:
+    name: Desktop UI build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - name: Production bundle has no dev fixture data
+        run: |
+          if grep -R -q -E "Velvet Static|FixtureBridge|fixture-bridge" dist; then
+            echo "Dev fixture code leaked into the production bundle"
+            exit 1
+          fi
+          echo "Bundle clean"
+
+  windows-desktop:
+    name: Windows desktop build check
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-rust
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Build frontend bundle
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run build
+      - name: Check Tauri host
+        run: cargo check --locked -p harmonia-desktop
+      - name: Re-run audio and FFI tests on Windows
+        run: cargo test --locked -p harmonia-audio -p harmonia-ffi

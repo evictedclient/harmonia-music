@@ -1,0 +1,459 @@
+//! Process-wide host state shared by Tauri commands and background tasks.
+
+use crate::config::{self, LocalConfig};
+use harmonia_audio::LoopbackHandle;
+use harmonia_protocol::{
+    AccountSummary, ClientMessage, DeviceAuthStart, DeviceSummary, HarmoniaSettings,
+    PlaybackSnapshot, PlayerCommand, SpotifyProfile, TokenPair, PROTOCOL_VERSION, PRODUCT_VERSION,
+};
+use harmonia_spotify::soloist::{SoloistHandle, SoloistStateMapper};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::mpsc;
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoloistState {
+    NotConfigured,
+    Stopped,
+    Starting,
+    Running,
+    Expired,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SoloistStatus {
+    pub state: SoloistState,
+    pub device_name: String,
+    pub binary_path: Option<String>,
+    pub api_key_set: bool,
+    pub ws_port: Option<u16>,
+    pub version: Option<String>,
+    pub expires_at: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AudioStatus {
+    pub active: bool,
+    pub capturing: bool,
+    pub backend: String,
+    pub message: Option<String>,
+}
+
+impl Default for AudioStatus {
+    fn default() -> Self {
+        Self {
+            active: false,
+            capturing: false,
+            backend: "none".into(),
+            message: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuthState {
+    pub signed_in: bool,
+    pub account: Option<AccountSummary>,
+    pub spotify: Option<SpotifyProfile>,
+    pub device: Option<DeviceSummary>,
+    pub backend_url: String,
+    pub connecting: bool,
+    pub flow: Option<DeviceAuthStart>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Bootstrap {
+    pub version: String,
+    pub protocol_version: u32,
+    pub backend_url: String,
+    pub auth: AuthState,
+    pub settings: HarmoniaSettings,
+    pub soloist: SoloistStatus,
+    pub audio: AudioStatus,
+    pub playback: Option<PlaybackSnapshot>,
+    pub playback_revision: u64,
+    pub online: bool,
+    pub local_device_id: Option<String>,
+    pub local_device_name: String,
+    pub has_saved_backend_url: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CommandOutcome {
+    pub command_id: Option<String>,
+    pub routed_to: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ToastPayload {
+    pub level: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    pub config_dir: PathBuf,
+    pub soloist_data_dir: PathBuf,
+    pub soloist_cache_dir: PathBuf,
+}
+
+impl AppPaths {
+    pub fn config_file(&self) -> PathBuf {
+        self.config_dir.join("settings.json")
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct AuthRuntime {
+    pub token: Option<TokenPair>,
+    /// Pending browser sign-in shown in the UI. Holds the device code, which is
+    /// secret-like until it expires, so it is never logged.
+    pub flow: Option<DeviceAuthStart>,
+    pub flow_generation: u64,
+    pub connecting: bool,
+    pub error: Option<String>,
+    pub server_offset_ms: i64,
+}
+
+pub struct WsRuntime {
+    pub generation: u64,
+    pub outbound: Option<mpsc::UnboundedSender<ClientMessage>>,
+    pub connected: bool,
+    pub revision: u64,
+}
+
+impl Default for WsRuntime {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            outbound: None,
+            connected: false,
+            revision: 0,
+        }
+    }
+}
+
+pub struct SoloistRuntime {
+    pub generation: u64,
+    pub handle: Option<SoloistHandle>,
+    pub child: Option<tokio::process::Child>,
+    pub mapper: SoloistStateMapper,
+    pub status: SoloistStatus,
+    pub last_history_uri: Option<String>,
+}
+
+pub struct AudioRuntime {
+    pub generation: u64,
+    pub handle: Option<LoopbackHandle>,
+    pub status: AudioStatus,
+}
+
+pub struct HostState {
+    pub paths: AppPaths,
+    pub http: reqwest::Client,
+    pub config: Mutex<LocalConfig>,
+    pub auth: Mutex<AuthRuntime>,
+    pub refresh_lock: tokio::sync::Mutex<()>,
+    pub ws_connect_lock: tokio::sync::Mutex<()>,
+    pub ws: Mutex<WsRuntime>,
+    pub playback: Mutex<Option<PlaybackSnapshot>>,
+    pub devices: Mutex<Vec<DeviceSummary>>,
+    pub soloist: tokio::sync::Mutex<SoloistRuntime>,
+    pub audio: Mutex<AudioRuntime>,
+}
+
+impl HostState {
+    pub fn load(app: &AppHandle) -> Result<Arc<Self>, String> {
+        let config_dir = app
+            .path()
+            .app_config_dir()
+            .map_err(|e| format!("cannot resolve config directory: {e}"))?;
+        let local_dir = app
+            .path()
+            .app_local_data_dir()
+            .map_err(|e| format!("cannot resolve local data directory: {e}"))?;
+        let paths = AppPaths {
+            config_dir,
+            soloist_data_dir: local_dir.join("soloist").join("data"),
+            soloist_cache_dir: local_dir.join("soloist").join("cache"),
+        };
+        std::fs::create_dir_all(&paths.config_dir)
+            .map_err(|e| format!("cannot create config directory: {e}"))?;
+        std::fs::create_dir_all(&paths.soloist_data_dir)
+            .map_err(|e| format!("cannot create Soloist data directory: {e}"))?;
+        std::fs::create_dir_all(&paths.soloist_cache_dir)
+            .map_err(|e| format!("cannot create Soloist cache directory: {e}"))?;
+
+        let local_config = config::load_local_config(&paths.config_file());
+        let token = config::load_session();
+        let api_key_set = config::load_soloist_key().is_some();
+        let device_name = local_config.soloist_device_name.clone();
+        let binary_path = local_config.soloist_binary_path.clone();
+        let soloist_state = if binary_path.is_some() && api_key_set {
+            SoloistState::Stopped
+        } else {
+            SoloistState::NotConfigured
+        };
+        let soloist_status = SoloistStatus {
+            state: soloist_state,
+            device_name: device_name.clone(),
+            binary_path,
+            api_key_set,
+            ws_port: None,
+            version: None,
+            expires_at: None,
+            message: None,
+        };
+        let mut auth = AuthRuntime::default();
+        if let Some(pair) = token {
+            auth.server_offset_ms = pair.server_time - now_ms();
+            auth.token = Some(pair);
+        }
+
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(25))
+            .connect_timeout(std::time::Duration::from_secs(6))
+            .user_agent(format!("Harmonia-Desktop/{PRODUCT_VERSION}"))
+            .build()
+            .map_err(|e| format!("cannot build HTTP client: {e}"))?;
+
+        Ok(Arc::new(Self {
+            paths,
+            http,
+            config: Mutex::new(local_config),
+            auth: Mutex::new(auth),
+            refresh_lock: tokio::sync::Mutex::new(()),
+            ws_connect_lock: tokio::sync::Mutex::new(()),
+            ws: Mutex::new(WsRuntime::default()),
+            playback: Mutex::new(None),
+            devices: Mutex::new(Vec::new()),
+            soloist: tokio::sync::Mutex::new(SoloistRuntime {
+                generation: 0,
+                handle: None,
+                child: None,
+                mapper: SoloistStateMapper::new(device_name),
+                status: soloist_status,
+                last_history_uri: None,
+            }),
+            audio: Mutex::new(AudioRuntime {
+                generation: 0,
+                handle: None,
+                status: AudioStatus::default(),
+            }),
+        }))
+    }
+
+    pub fn backend_url(&self) -> String {
+        let config = self.config.lock().expect("config lock poisoned");
+        config.effective_backend_url()
+    }
+
+    pub fn auth_state(&self) -> AuthState {
+        let backend_url = self.backend_url();
+        let auth = self.auth.lock().expect("auth lock poisoned");
+        AuthState {
+            signed_in: auth.token.is_some(),
+            account: auth.token.as_ref().map(|pair| pair.account.clone()),
+            spotify: auth.token.as_ref().and_then(|pair| pair.spotify.clone()),
+            device: auth.token.as_ref().map(|pair| pair.device.clone()),
+            backend_url,
+            connecting: auth.connecting,
+            flow: auth.flow.clone(),
+            error: auth.error.clone(),
+        }
+    }
+
+    pub fn local_device_id(&self) -> Option<String> {
+        self.auth
+            .lock()
+            .expect("auth lock poisoned")
+            .token
+            .as_ref()
+            .map(|pair| pair.device.id.clone())
+    }
+
+    pub fn local_device_name(&self) -> String {
+        let from_auth = self
+            .auth
+            .lock()
+            .expect("auth lock poisoned")
+            .token
+            .as_ref()
+            .map(|pair| pair.device.name.clone());
+        match from_auth {
+            Some(name) => name,
+            None => self
+                .config
+                .lock()
+                .expect("config lock poisoned")
+                .soloist_device_name
+                .clone(),
+        }
+    }
+
+    pub fn server_offset_ms(&self) -> i64 {
+        self.auth
+            .lock()
+            .expect("auth lock poisoned")
+            .server_offset_ms
+    }
+
+    pub fn server_now_ms(&self) -> i64 {
+        now_ms() + self.server_offset_ms()
+    }
+
+    pub fn set_server_time(&self, server_time: i64) {
+        let mut auth = self.auth.lock().expect("auth lock poisoned");
+        auth.server_offset_ms = server_time.saturating_sub(now_ms());
+    }
+
+    pub async fn bootstrap(&self) -> Bootstrap {
+        let config = self.config.lock().expect("config lock poisoned").clone();
+        let auth_state = self.auth_state();
+        let online = self.ws.lock().expect("ws lock poisoned").connected;
+        let playback = self.playback.lock().expect("playback lock poisoned").clone();
+        let playback_revision = self.ws.lock().expect("ws lock poisoned").revision;
+        let soloist = self.soloist.lock().await.status.clone();
+        let audio = self.audio.lock().expect("audio lock poisoned").status.clone();
+        let local_device_id = self.local_device_id();
+        let local_device_name = self.local_device_name();
+        Bootstrap {
+            version: APP_VERSION.to_string(),
+            protocol_version: PROTOCOL_VERSION,
+            backend_url: config.effective_backend_url(),
+            auth: auth_state,
+            settings: config.settings,
+            soloist,
+            audio,
+            playback,
+            playback_revision,
+            online,
+            local_device_id,
+            local_device_name,
+            has_saved_backend_url: config.backend_url.is_some(),
+        }
+    }
+
+    pub fn save_config(&self) -> Result<(), crate::error::BridgeError> {
+        let config = self.config.lock().expect("config lock poisoned").clone();
+        config::save_local_config(&self.paths.config_file(), &config)
+    }
+
+    pub fn emit<T: Clone + Serialize>(&self, app: &AppHandle, event: &str, payload: T) {
+        emit_event(app, event, payload);
+    }
+
+    pub fn emit_auth(&self, app: &AppHandle) {
+        self.emit(app, "auth://changed", self.auth_state());
+    }
+
+    pub fn toast(&self, app: &AppHandle, level: &str, message: &str) {
+        self.emit(
+            app,
+            "toast://message",
+            ToastPayload {
+                level: level.to_string(),
+                message: message.to_string(),
+            },
+        );
+    }
+
+    pub fn set_settings_local(
+        &self,
+        app: &AppHandle,
+        settings: HarmoniaSettings,
+        updated_at: i64,
+    ) -> HarmoniaSettings {
+        let clean = settings.sanitized();
+        {
+            let mut config = self.config.lock().expect("config lock poisoned");
+            config.settings = clean.clone();
+            config.settings_updated_at = updated_at;
+        }
+        if let Err(err) = self.save_config() {
+            tracing::warn!(error = %err, "failed to persist settings");
+        }
+        self.emit(app, "settings://changed", clean.clone());
+        clean
+    }
+
+    pub fn send_ws(&self, message: ClientMessage) -> bool {
+        let ws = self.ws.lock().expect("ws lock poisoned");
+        if !ws.connected {
+            return false;
+        }
+        match &ws.outbound {
+            Some(tx) => tx.send(message).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn update_playback_remote(
+        &self,
+        app: &AppHandle,
+        snapshot: PlaybackSnapshot,
+        revision: u64,
+    ) {
+        let local_id = self.local_device_id();
+        if let Some(local_id) = local_id {
+            if snapshot.owner_device_id == local_id {
+                // Never let an old snapshot of this device replace live Soloist
+                // state. Backend normally does not echo, but stay defensive.
+                return;
+            }
+        }
+        {
+            let mut ws = self.ws.lock().expect("ws lock poisoned");
+            ws.revision = revision;
+        }
+        *self.playback.lock().expect("playback lock poisoned") = Some(snapshot.clone());
+        self.emit(app, "playback://snapshot", snapshot);
+    }
+
+    /// Execute one command against the local Soloist process. Shared by the
+    /// local command router and remote commands arriving from the phone.
+    pub async fn execute_local_command(
+        &self,
+        command: &PlayerCommand,
+    ) -> Result<(), crate::error::BridgeError> {
+        let soloist = self.soloist.lock().await;
+        let Some(handle) = soloist.handle.as_ref() else {
+            let code = if soloist.status.state == SoloistState::NotConfigured {
+                "soloist_not_configured"
+            } else {
+                "soloist_not_running"
+            };
+            let message = if code == "soloist_not_configured" {
+                "Set up Soloist in Settings to play on this PC."
+            } else {
+                "Soloist is not running. Start it in Settings."
+            };
+            return Err(crate::error::BridgeError::new(code, message));
+        };
+        handle
+            .send_player_command(command)
+            .map_err(|_| crate::error::BridgeError::new("soloist_not_running", "Soloist is not connected."))
+    }
+}
+
+pub fn emit_event<T: Clone + Serialize>(app: &AppHandle, event: &str, payload: T) {
+    if let Err(err) = app.emit(event, payload) {
+        tracing::debug!(error = %err, event, "failed to emit UI event");
+    }
+}
+
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

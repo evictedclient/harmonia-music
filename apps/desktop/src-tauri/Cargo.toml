@@ -3,5 +3,28 @@ name = "harmonia-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+description = "Harmonia Windows desktop host: Tauri 2 shell, Soloist manager, sync client and audio visualiser bridge."
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
+tauri = { version = "2", features = [] }
+harmonia-protocol.workspace = true
+harmonia-spotify.workspace = true
+harmonia-audio.workspace = true
+futures-util.workspace = true
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+open = "5"
+reqwest.workspace = true
+rfd = "0.15"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true

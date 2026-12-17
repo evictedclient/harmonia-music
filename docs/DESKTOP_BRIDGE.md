@@ -98,6 +98,7 @@ interface ToastPayload {
 | `auth_logout` | `{}` | `AuthState` |
 | `pairing_create` | `{}` | `PairingSession` |
 | `pairing_cancel` | `{ session_id: string }` | `void` |
+| `device_unlink` | `{ device_id: string }` | `void` (revokes another device in the account; used by the Devices sheet) |
 | `soloist_get_status` | `{}` | `SoloistStatus` |
 | `soloist_configure` | `{ binary_path?: string | null, api_key?: string | null, device_name?: string | null, auto_launch?: boolean }` | `SoloistStatus` (None keeps field; empty api_key string clears saved key; saves + attempts start when running conditions met) |
 | `pick_soloist_binary` | `{}` | `string | null` |
