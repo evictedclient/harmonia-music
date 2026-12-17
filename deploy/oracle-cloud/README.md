@@ -113,7 +113,7 @@ sudo usermod -aG docker $USER
 ```
 
 Log out and back in (or run `newgrp docker`) so `docker` works without sudo.
-Check: `docker compose --env-file ../.env version`.
+Check: `docker compose version`.
 
 If you plan to build the image on the VM (instead of pulling from GHCR), add
 swap first on a 1 GB machine:

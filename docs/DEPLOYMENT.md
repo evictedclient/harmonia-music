@@ -139,9 +139,10 @@ losing it means stored Spotify tokens cannot be decrypted.
 
 ## What was verified locally
 
-The backend's 28 tests pass, the release binary builds, and it boots and
-answers `/healthz` and `/v1/meta` with security headers. This Windows machine
-had no Docker daemon and no Oracle Cloud credentials, so the container image
-build, Caddy TLS and a live OCI deployment are verified by the GitHub Actions
-workflow and the steps above rather than from this PC. Follow the OCI guide
+The backend's 29 tests (16 unit + 13 integration) pass, the release binary
+builds, and it boots and answers `/healthz` and `/v1/meta` with security
+headers. The multi-architecture container image is built in GitHub Actions
+and published to GHCR. This Windows machine had no Docker daemon and no Oracle
+Cloud credentials, so a live Compose/Caddy run and an Oracle Cloud deployment
+were not executed locally; use the steps above and `deploy/oracle-cloud/README.md`. rather than from this PC. Follow the OCI guide
 and treat the first deployment as a check of your DNS, firewall and `.env`.

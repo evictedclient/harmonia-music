@@ -1,20 +1,25 @@
 # Harmonia — components
 
-| Component | Path | Owner branch | Status |
-| --- | --- | --- | --- |
-| Shared contracts | `crates/harmonia-protocol` | `main` | done, tested |
-| Shared core logic | `crates/harmonia-core` | `main` | done, tested |
-| Spotify + Soloist client | `crates/harmonia-spotify` | `feat/spotify-audio` | in progress |
-| Audio DSP + WASAPI | `crates/harmonia-audio` | `feat/spotify-audio` | in progress |
-| Backend + deploy | `crates/harmonia-backend`, `deploy/` | `feat/backend` | in progress |
-| Desktop UI | `apps/desktop` (except `src-tauri`) | `feat/desktop-ui` | in progress |
-| Desktop host | `apps/desktop/src-tauri` | `feat/desktop-host` | in progress |
-| iOS app + FFI | `apps/ios`, `crates/harmonia-ffi` | `feat/ios-app` | in progress |
-| CI / release | `.github/workflows` | `feat/ci-release` | in progress |
-| Docs / vault | `docs/`, Obsidian | `main` | ongoing |
+| Component | Path | Status |
+| --- | --- | --- |
+| Shared contracts | `crates/harmonia-protocol` | done, tested |
+| Shared core logic | `crates/harmonia-core` | done, tested |
+| Spotify + Soloist client | `crates/harmonia-spotify` | done, tested |
+| Audio DSP + WASAPI loopback | `crates/harmonia-audio` | done, tested (WASAPI smoke on Windows) |
+| iOS C ABI static library | `crates/harmonia-ffi` | done, tested, cross-checked for `aarch64-apple-ios` |
+| Backend + deploy | `crates/harmonia-backend`, `deploy/` | done, tested; container image built in CI |
+| Desktop UI | `apps/desktop/src` | done, builds; production bundle clean |
+| Desktop host | `apps/desktop/src-tauri` | done, `cargo check` passes; Windows installer built |
+| iOS app | `apps/ios` | done, compiles on macOS CI; unsigned IPA packed |
+| CI / release | `.github/workflows` | done; CI, IPA, Windows release and GHCR image |
+| Docs / vault | `docs/`, Obsidian | done; see repository docs and vault project note |
 
 ## Shared interfaces
 - Wire contract: `crates/harmonia-protocol` and `docs/API.md`.
 - Desktop bridge: `docs/DESKTOP_BRIDGE.md`.
 - Design system: `docs/DESIGN.md`.
 - iOS C ABI: `crates/harmonia-ffi/include/harmonia_core.h` (see `docs/ARCHITECTURE.md`).
+
+## Worktrees and branches
+- All feature PRs (#13 backend, #14 audio/FFI, #15 desktop UI, #16 iOS) are merged on `main`.
+- Historical feature branches/worktrees remain locally for reference; `main` is authoritative.
