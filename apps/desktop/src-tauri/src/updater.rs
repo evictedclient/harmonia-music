@@ -63,17 +63,24 @@ pub async fn check_for_update(app: &AppHandle) -> Result<UpdateInfo, BridgeError
     })
 }
 
-pub async fn install_update(app: &AppHandle) -> Result<(), BridgeError> {
+pub async fn install_update(
+    app: &AppHandle,
+    state: &Arc<HostState>,
+) -> Result<(), BridgeError> {
     let updater = app.updater().map_err(check_error)?;
     let Some(update) = updater.check().await.map_err(check_error)? else {
         return Ok(());
     };
-    update
-        .download_and_install(|_chunk, _total| {}, || {})
+    let bytes = update
+        .download(|_chunk, _total| {}, || {})
         .await
         .map_err(install_error)?;
-    // On Windows downloading and installing launches the installer and exits
-    // the process; on other platforms restart into the new build ourselves.
+    // On Windows the installer exits this process with std::process::exit(0),
+    // which skips the normal Tauri exit event. Stop Soloist first so it does
+    // not stay alive as an orphan and block the next launch's Soloist.
+    let _ = crate::soloist::stop(state, app).await;
+    update.install(&bytes).map_err(install_error)?;
+    // Windows exits inside install; on other platforms restart into the new build.
     app.restart();
 }
 
@@ -92,7 +99,7 @@ pub fn spawn_auto_check(app: AppHandle, state: Arc<HostState>) {
                         format!("Installing Harmonia {version}…")
                     };
                     state.toast(&app, "info", &label);
-                    match install_update(&app).await {
+                    match install_update(&app, &state).await {
                         Ok(()) => {
                             // Windows exits inside download_and_install; other
                             // platforms restart inside install_update.

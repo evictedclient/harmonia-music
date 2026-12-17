@@ -2,6 +2,23 @@
 
 Updated: 2026-12-17
 
+## Release v0.2.2
+
+- Fixed the desktop auto-update path so Soloist is stopped before the Windows
+  updater exits the app (`apps/desktop/src-tauri/src/updater.rs`). A live test
+  of v0.2.0 -> v0.2.1 showed the NSIS updater exits with
+  `std::process::exit(0)`, skipping the normal Tauri exit event: the old
+  Soloist stayed alive, the new app deleted its socket files and could not
+  start another Soloist ("Soloist did not start its local socket").
+  `install_update` now downloads and verifies the update, awaits
+  `soloist::stop`, then installs; automatic and manual updates share this path.
+- Version bumped to 0.2.2 across Cargo workspace/lockfile, desktop
+  package/lockfile, `tauri.conf.json`, UI defaults/fixtures and iOS
+  `project.yml` (build 4).
+- Checks: `cargo test --locked --workspace --exclude harmonia-desktop` passed
+  (107 tests), `cargo check --locked -p harmonia-desktop` passed and desktop
+  `npm run build` passed.
+
 ## Release v0.2.1
 
 - A clean v0.2.0 install on Windows exposed a desktop sync bug: the WebSocket to

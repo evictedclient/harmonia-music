@@ -841,6 +841,7 @@ pub async fn update_check(app: AppHandle) -> Result<crate::updater::UpdateInfo, 
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn update_install(app: AppHandle) -> Result<(), BridgeError> {
-    crate::updater::install_update(&app).await
+pub async fn update_install(app: AppHandle, state: Host<'_>) -> Result<(), BridgeError> {
+    let state = host(&state);
+    crate::updater::install_update(&app, &state).await
 }
