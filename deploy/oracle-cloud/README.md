@@ -192,6 +192,11 @@ docker compose --env-file ../.env up -d
 # docker compose --env-file ../.env up -d --build
 ```
 
+If the VM already runs a host Caddy on ports 80/443 for other sites, do not
+start this stack's `caddy` service. Use `deploy/docker-compose.host-caddy.yml`
+to run only the backend on loopback and add a host Caddy site block; see
+"Shared host with existing Caddy" in [`docs/DEPLOYMENT.md`](../../docs/DEPLOYMENT.md).
+
 Check status and logs:
 
 ```bash

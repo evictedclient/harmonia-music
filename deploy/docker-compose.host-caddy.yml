@@ -1,0 +1,15 @@
+# Shared-host override: keep the host's existing Caddy on ports 80/443 and run
+# only the backend container, published on loopback for that Caddy to proxy.
+#
+# From deploy/:
+#   docker compose --env-file ../.env \
+#     -f docker-compose.yml -f docker-compose.host-caddy.yml pull backend
+#   docker compose --env-file ../.env \
+#     -f docker-compose.yml -f docker-compose.host-caddy.yml up -d backend
+#
+# Never run plain `docker compose up -d` on a shared host: it tries to start
+# the bundled caddy service and bind ports 80/443.
+services:
+  backend:
+    ports:
+      - "127.0.0.1:8788:8787"

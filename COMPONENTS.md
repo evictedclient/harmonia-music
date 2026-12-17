@@ -7,7 +7,7 @@
 | Spotify + Soloist client | `crates/harmonia-spotify` | done, tested |
 | Audio DSP + WASAPI loopback | `crates/harmonia-audio` | done, tested (WASAPI smoke on Windows) |
 | iOS C ABI static library | `crates/harmonia-ffi` | done, tested, cross-checked for `aarch64-apple-ios` |
-| Backend + deploy | `crates/harmonia-backend`, `deploy/` | done, tested; container image built in CI |
+| Backend + deploy | `crates/harmonia-backend`, `deploy/` | done, tested; container image built in CI; live on Oracle Cloud ARM VM behind host Caddy (Spotify credentials pending) |
 | Desktop UI | `apps/desktop/src` | done, builds; production bundle clean |
 | Desktop host | `apps/desktop/src-tauri` | done, `cargo check` passes; Windows installer built |
 | iOS app | `apps/ios` | done, compiles on macOS CI; unsigned IPA packed |

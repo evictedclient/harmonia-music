@@ -95,6 +95,68 @@ Full details, commands and troubleshooting: [`deploy/oracle-cloud/README.md`](..
 9. Schedule backups of the `harmonia_harmonia-data` volume (step 8 of the OCI
    guide) and keep `.env` separately in a password manager.
 
+## Shared host with existing Caddy
+
+If the VM already runs a host Caddy on ports 80/443 for other sites, do **not**
+start the bundled `caddy` service from `deploy/docker-compose.yml`. Run only
+the backend container, published on loopback, and add a site block to the
+host Caddy. The repo includes `deploy/docker-compose.host-caddy.yml` for this.
+
+1. Configure `~/harmonia/.env` (mode 600) with `PUBLIC_URL=https://<domain>`,
+   `HARMONIA_DOMAIN=<domain>`, `HARMONIA_IMAGE_TAG=0.1.0`, the Spotify keys and
+   a `HARMONIA_MASTER_KEY` from `openssl rand -base64 32`.
+2. Add the site block to the host Caddyfile. Back up first, append once, then
+   validate and reload:
+
+   ```bash
+   sudo cp -a /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before-harmonia
+   sudo tee -a /etc/caddy/Caddyfile >/dev/null <<'CADDY'
+
+   harmonia.example.com {
+      encode zstd gzip
+      reverse_proxy 127.0.0.1:8788
+   }
+   CADDY
+   caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+   sudo systemctl reload caddy
+   ```
+3. From `~/harmonia/deploy`, pull and start only the backend:
+
+   ```bash
+   docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.host-caddy.yml pull backend
+   docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.host-caddy.yml up -d backend
+   docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.host-caddy.yml ps
+   curl -fsS https://harmonia.example.com/healthz
+   curl -fsS https://harmonia.example.com/v1/meta
+   ```
+
+- Always include `-f docker-compose.host-caddy.yml` and name `backend` on a
+  shared host. Plain `docker compose up -d` starts the bundled Caddy and will
+  collide with ports 80/443.
+- The backend is published only on `127.0.0.1:8788`; do not open 8788 in the
+  OCI security list or host firewall. Data lives in the `harmonia_harmonia-data`
+  volume, same as the dedicated-VM stack.
+- Another project's installer may overwrite `/etc/caddy/Caddyfile`. If that
+  happens, re-append the Harmonia block, validate, and reload Caddy.
+- Back up the data volume and `.env` (for example under
+  `~/harmonia-backups`, mode 700):
+
+  ```bash
+  cd ~/harmonia/deploy
+  TS=$(date +%F-%H%M)
+  COMPOSE="docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.host-caddy.yml"
+  $COMPOSE stop backend
+  docker run --rm -v harmonia_harmonia-data:/data:ro \
+    -v "$HOME/harmonia-backups:/backup" alpine sh -c \
+    "tar czf /backup/harmonia-data-$TS.tgz -C /data . && chown $(id -u):$(id -g) /backup/harmonia-data-$TS.tgz"
+  $COMPOSE start backend
+  cp -p ~/harmonia/.env "$HOME/harmonia-backups/harmonia-env-$TS.bak"
+  chmod 600 ~/harmonia-backups/*.bak
+  ```
+
+  Copy the backups off the VM. The `.bak` file contains the Spotify secret and
+  master key: keep it in a password manager, never in the repository or vault.
+
 ## Spotify dashboard alignment
 
 Register exactly:
@@ -110,6 +172,8 @@ User Management (up to five users in Development Mode).
 
 ## Upgrades and rollback
 
+Dedicated VM where the bundled Caddy owns ports 80/443:
+
 ```bash
 cd ~/harmonia
 git pull
@@ -118,6 +182,19 @@ docker compose --env-file ../.env pull backend
 docker compose --env-file ../.env up -d
 docker compose --env-file ../.env ps
 docker compose --env-file ../.env logs --tail=100 backend
+```
+
+Shared host with an existing Caddy: use the override and start only `backend`
+(see "Shared host with existing Caddy" above).
+
+```bash
+cd ~/harmonia
+git pull
+cd deploy
+docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.host-caddy.yml pull backend
+docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.host-caddy.yml up -d backend
+docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.host-caddy.yml ps
+docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.host-caddy.yml logs --tail=100 backend
 ```
 
 Migrations run at startup and are additive. Pin `HARMONIA_IMAGE_TAG` to roll
@@ -137,12 +214,18 @@ losing it means stored Spotify tokens cannot be decrypted.
 - [ ] Backup of `/data` copied off the VM.
 - [ ] Unattended upgrades and NTP enabled.
 
-## What was verified locally
+## What was verified
 
 The backend's 29 tests (16 unit + 13 integration) pass, the release binary
 builds, and it boots and answers `/healthz` and `/v1/meta` with security
 headers. The multi-architecture container image is built in GitHub Actions
-and published to GHCR. This Windows machine had no Docker daemon and no Oracle
-Cloud credentials, so a live Compose/Caddy run and an Oracle Cloud deployment
-were not executed locally; use the steps above and `deploy/oracle-cloud/README.md`. rather than from this PC. Follow the OCI guide
-and treat the first deployment as a check of your DNS, firewall and `.env`.
+and published to GHCR.
+
+The two-container Compose/Caddy stack was not run on the development PC (it
+had no Docker daemon). A shared-host deployment (host Caddy plus a loopback
+backend container using `deploy/docker-compose.host-caddy.yml`) was verified
+live on Oracle Cloud on 2026-12-17: Let's Encrypt TLS, HTTP→HTTPS redirect,
+`/healthz`, `/v1/meta`, `/device`, security headers, and isolation of the
+backend port from the internet. Authenticated Spotify sign-in, catalogue,
+pairing and sync were not tested because Spotify credentials were not
+configured on that server yet.

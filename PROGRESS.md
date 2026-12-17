@@ -17,6 +17,27 @@ Updated: 2026-12-17
 - Tag workflow runs: iOS `50095944075`, Windows `50095944102`, backend image
   `50095944103`; main CI `50095933840` — all success.
 
+## Live deployment
+
+- Backend `0.1.0` is live on the owner's Oracle Cloud ARM VM (Ubuntu 24.04,
+  `132.145.26.29`) behind the existing host Caddy. Only the backend container
+  runs, published on `127.0.0.1:8788` through the shared-host override
+  `deploy/docker-compose.host-caddy.yml`, so the host Caddy sites on 80/443
+  stay untouched. The runbook is the "Shared host with existing Caddy" section
+  of `docs/DEPLOYMENT.md`.
+- Public URL uses an sslip.io hostname that resolves to the VM; the host Caddy
+  site block has a Let's Encrypt certificate. Verified from the internet:
+  `/healthz` 200 (`version: "0.1.0"`) with security headers, `/v1/meta` with
+  `protocol_version: 1` and `spotify_configured: false`, `/device` sign-in page
+  (400 no-code), HTTP 308 to HTTPS, existing host sites still up, and port 8788
+  not reachable publicly.
+- Server `.env` is mode 600 with a generated 32-byte `HARMONIA_MASTER_KEY`.
+  Spotify credentials are blank: sign-in and catalogue return 503 until
+  `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` are added and the redirect URI
+  `https://harmonia.132.145.26.29.sslip.io/v1/auth/spotify/callback` is
+  registered in the Spotify developer app. An initial data-volume and `.env`
+  backup is in `~/harmonia-backups` (mode 700, `.env` copy mode 600).
+
 ## Done and merged on `main`
 
 - [x] Research: Soloist runtime and WebSocket API, 2026 Web API limits, iOS
@@ -66,6 +87,10 @@ Updated: 2026-12-17
 - Backend image workflow built and pushed the multi-arch image
   (`linux/amd64`, `linux/arm64`) to GHCR with tags `0.1.0`, `0.1`, `latest`
   (tag run `50095944103`).
+- Live Oracle Cloud deployment: HTTPS certificate valid to 2027-03-17;
+  `/healthz`, `/v1/meta`, `/device` and HTTP→HTTPS redirect verified from outside;
+  existing host sites `hexiumtrades.pp.ua` (200) and `octanetrades.pp.ua` (302)
+  stayed available.
 - Local Windows debug/release builds and a WASAPI loopback capture smoke test
   were run earlier; see `docs/SETUP.md`.
 
@@ -78,8 +103,10 @@ Updated: 2026-12-17
   visualiser on a physical iPhone (build is compile-verified and packed only).
 - Hand-driven desktop UI click-through; automated builds and screenshots exist,
   but the current release was not clicked through end to end.
-- Docker/Caddy run and an Oracle Cloud VM deployment (no local Docker daemon or
-  OCI account); the GHCR image is built in CI.
+- Local Docker/Caddy run on Windows (no local Docker daemon). The live
+  Oracle VM uses the existing host Caddy instead of the repository's bundled
+  Caddy; authenticated Spotify/pairing/sync checks on the live server wait for
+  Spotify credentials.
 - Sideloading with SideStore, AltStore or Sideloadly on an iPhone.
 - Playlist/library mutations against a live Spotify account.
 
