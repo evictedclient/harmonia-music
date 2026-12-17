@@ -31,8 +31,10 @@ the system design.
 ## Downloads
 
 Latest release: <https://github.com/evictedclient/harmonia-music/releases/latest>.
-`v0.2.0` adds the PC-faithful iPhone visualizer relay, device disconnect
-controls and the desktop auto-updater; `v0.1.0` is the earlier prerelease.
+`v0.2.1` fixes desktop sync over HTTPS (WebSocket TLS) and the stale pairing
+panel after a phone is disconnected. `v0.2.0` added the PC-faithful iPhone
+visualizer relay, device disconnect controls and the desktop auto-updater;
+`v0.1.0` is the earlier prerelease.
 You still need your own Spotify developer app, Spotify Premium and a
 user-supplied Soloist build + API key.
 

@@ -2,6 +2,41 @@
 
 Updated: 2026-12-17
 
+## Release v0.2.1
+
+- A clean v0.2.0 install on Windows exposed a desktop sync bug: the WebSocket to
+  the HTTPS backend failed with
+  `sync WebSocket connect failed error=URL error: TLS support not compiled in`,
+  leaving the app Offline and breaking remote control, live device updates and
+  visualizer relay. The desktop's `tokio-tungstenite` now enables
+  `rustls-tls-webpki-roots` (`apps/desktop/src-tauri/Cargo.toml`); the backend
+  protocol is unchanged.
+- Devices modal fix: the pairing panel kept showing "<phone> linked." after
+  that phone was disconnected. `pairingClaimed` now clears when
+  `devices://changed` no longer contains a device with that name and when this
+  PC disconnects it.
+- Version bumped to 0.2.1 across Cargo workspace/lockfile, desktop
+  package/lockfile, `tauri.conf.json`, UI defaults/fixtures and iOS
+  `project.yml` (build 3).
+- Live verification on the final local 0.2.1 build: sign-in/session restored,
+  sync shows `Synced` over `wss`; QR pairing, claim via `POST
+  /v1/pairing/claim`, device list and Disconnect were exercised; after
+  disconnecting a test phone the pairing panel returns to `Show pairing code`;
+  Soloist 2.0.0.36 launched from Settings and Spotify Connect device
+  "Harmonia Desktop" was selected in the Spotify desktop app; playing from
+  Harmonia works and the stage shows `Live from system audio`; a simulated
+  iPhone WebSocket client (paired via QR link, `wss /v1/ws`) received 104
+  visualizer frames in 4 s (64 bands, 128 waveform values, 48 kHz) from
+  "Harmonia Desktop", got `command_ack ok=true` for remote pause, play and
+  volume 45 → 40, and saw playback state change. No physical iPhone was
+  available.
+- Checks: `cargo test --locked --workspace --exclude harmonia-desktop` passed,
+  `cargo check --locked -p harmonia-desktop` passed, desktop `npm run build`
+  passed, and a local signed `npm run tauri build` produced
+  `Harmonia_0.2.1_x64-setup.exe` (5,142,106 bytes, SHA-256
+  `7cbff550ec7082aa5ad3d3cbad6e34773ee39d799bcb8f63384aeeb5c78bde1e`) and
+  its `.sig` (436 bytes).
+
 ## Release v0.2.0
 
 - Released as a normal (non-prerelease) GitHub release on 2026-12-17:

@@ -106,7 +106,7 @@ function snapshotShape(s: PlaybackSnapshot | null): string {
 
 export class App {
   bridge!: Bridge;
-  version = "0.2.0";
+  version = "0.2.1";
   auth!: AuthState;
   settings!: HarmoniaSettings;
   soloist!: SoloistStatus;
@@ -293,6 +293,9 @@ export class App {
     });
     await on<DeviceSummary[]>("devices://changed", (devices) => {
       this.devices = devices;
+      if (this.pairingClaimed && !devices.some((d) => d.name === this.pairingClaimed)) {
+        this.pairingClaimed = null;
+      }
       if (this.devicesOpen && !this.confirmState) this.renderModalHost();
     });
     await on<HarmoniaSettings>("settings://changed", (settings) => {
@@ -1835,6 +1838,9 @@ export class App {
     try {
       await this.bridge.unlinkDevice(id);
       this.devices = this.devices.filter((d) => d.id !== id);
+      if (this.pairingClaimed === dev.name && !this.devices.some((d) => d.name === dev.name)) {
+        this.pairingClaimed = null;
+      }
       this.toast("success", `${dev.name} disconnected.`);
     } catch (error) {
       this.toast("error", normalizeError(error).message);
