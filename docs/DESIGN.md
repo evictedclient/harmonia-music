@@ -233,7 +233,12 @@ The SwiftUI app mirrors the same tokens and type (Syne + Manrope bundled).
   coloured glow, Syne title, artist, interactive seek slider, transport with
   lantern play circle, volume (for remote Connect targets), queue button,
   visualiser panel with mode/palette controls and an explicit source badge:
-  "Live FFT · local file" or "Ambient · Spotify audio not capturable on iOS".
+  "Live from <PC name>" when PC-owned playback frames are relayed, "Live FFT ·
+  local file" for local files, "Waiting for PC visuals" while the PC is
+  silent/offline, or "Ambient visual" when the iPhone itself owns Spotify
+  playback (iOS does not allow capturing another app's audio). The stage is a Swift port of the
+  desktop engine and painter, so the five modes, palettes, smoothing, beat
+  pulse, mirror and reduced-motion behaviour match the PC.
 - Pairing sheet: camera view with a 240 px rounded viewfinder, lantern corner
   brackets, torch toggle, "Paste link" fallback, plain instructions.
 - Device picker: "This iPhone (local files)", "Spotify on this iPhone"
@@ -261,5 +266,12 @@ The SwiftUI app mirrors the same tokens and type (Syne + Manrope bundled).
 - Visuals unavailable: "Visuals are paused." / "Audio capture is not
   available on this output. Playback is unaffected."
 - iOS Spotify visualiser: "Ambient visual" / "iOS does not allow apps to
-  capture Spotify audio. Local files show live FFT visuals."
+  capture Spotify audio. Local files show live FFT visuals, and PC playback
+  mirrors live visuals from the desktop app."
+- Connection safety: "Disconnect this device?" / "It will be signed out
+  immediately and need a new QR code to reconnect." Current desktop uses
+  "Sign out this PC?".
+- Updates: desktop "Install and restart" / "Check for updates"; iOS "Open
+  release page" / "Download IPA" with the note that sideloaded apps cannot
+  replace themselves.
 - Offline: "Offline" / "Changes will sync when the connection returns."

@@ -19,6 +19,24 @@ use crate::models::{
 use crate::settings::HarmoniaSettings;
 use serde::{Deserialize, Serialize};
 
+/// Number of frequency bands in a visualizer frame (matches the analyser).
+pub const VISUALIZER_BAND_COUNT: usize = 64;
+/// Number of waveform points in a visualizer frame (matches the analyser).
+pub const VISUALIZER_WAVE_COUNT: usize = 128;
+
+/// One live audio-analysis frame relayed from a playback owner to watching
+/// devices. Frames are ephemeral: the backend never stores or persists them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VisualizerFrame {
+    pub bands: Vec<f32>,
+    pub waveform: Vec<f32>,
+    pub rms: f32,
+    pub peak: f32,
+    pub energy: f32,
+    pub beat: bool,
+    pub sample_rate: u32,
+}
+
 /// Messages sent by desktop, iOS or test clients.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -47,6 +65,12 @@ pub enum ClientMessage {
     },
     HistoryAppend {
         entry: HistoryAppend,
+    },
+    VisualizerWatch {
+        active: bool,
+    },
+    VisualizerFrame {
+        frame: VisualizerFrame,
     },
 }
 
@@ -105,6 +129,15 @@ pub enum ServerMessage {
         id: String,
         played_at: i64,
     },
+    VisualizerWatchState {
+        active: bool,
+    },
+    VisualizerFrame {
+        from_device_id: String,
+        from_device_name: String,
+        frame: Box<VisualizerFrame>,
+        sent_at_ms: i64,
+    },
     Error {
         code: String,
         message: String,
@@ -149,5 +182,56 @@ mod tests {
         let json = serde_json::to_string(&msg).unwrap();
         let back: ServerMessage = serde_json::from_str(&json).unwrap();
         assert_eq!(back, msg);
+    }
+
+    #[test]
+    fn visualizer_messages_use_documented_shapes() {
+        let watch = ClientMessage::VisualizerWatch { active: true };
+        let value = serde_json::to_value(&watch).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"type": "visualizer_watch", "active": true})
+        );
+
+        let frame = VisualizerFrame {
+            bands: vec![0.5; VISUALIZER_BAND_COUNT],
+            waveform: vec![-0.25; VISUALIZER_WAVE_COUNT],
+            rms: 0.25,
+            peak: 0.75,
+            energy: 0.4,
+            beat: true,
+            sample_rate: 48_000,
+        };
+        let message = ClientMessage::VisualizerFrame {
+            frame: frame.clone(),
+        };
+        let value = serde_json::to_value(&message).unwrap();
+        assert_eq!(value["type"], "visualizer_frame");
+        assert_eq!(value["frame"]["sample_rate"], 48_000);
+        assert_eq!(value["frame"]["beat"], true);
+        let back: ClientMessage = serde_json::from_value(value).unwrap();
+        assert_eq!(back, message);
+
+        let relayed = ServerMessage::VisualizerFrame {
+            from_device_id: "desktop".into(),
+            from_device_name: "Studio PC".into(),
+            frame: Box::new(frame),
+            sent_at_ms: 1234,
+        };
+        let value = serde_json::to_value(&relayed).unwrap();
+        assert_eq!(value["type"], "visualizer_frame");
+        assert_eq!(value["from_device_id"], "desktop");
+        assert_eq!(value["from_device_name"], "Studio PC");
+        assert_eq!(value["sent_at_ms"], 1234);
+        assert_eq!(value["frame"]["sample_rate"], 48_000);
+        let back: ServerMessage = serde_json::from_value(value).unwrap();
+        assert_eq!(back, relayed);
+
+        let state = ServerMessage::VisualizerWatchState { active: true };
+        let value = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"type": "visualizer_watch_state", "active": true})
+        );
     }
 }

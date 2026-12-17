@@ -369,11 +369,18 @@ function settingsAccount(app: App): string {
       <div><dt>This device</dt><dd>${esc(app.localDeviceName)} <span class="status-inline">Windows</span></dd></div>
       <div><dt>Linked devices</dt><dd>${devices.length} ${devices.length === 1 ? "device" : "devices"} <button type="button" class="link-subtle" data-action="nav:devices">Manage devices</button></dd></div>
       <div><dt>App version</dt><dd>Harmonia ${esc(app.version)} <span class="status-inline">protocol v1</span></dd></div>
+      ${
+        app.updateInfo?.available
+          ? `<div><dt>Update available</dt><dd>Harmonia ${esc(app.updateInfo.version ?? "")} <button type="button" class="link-subtle" data-action="update:install" ${app.updateInstalling ? "disabled" : ""}>${app.updateInstalling ? "Installing…" : "Install and restart"}</button></dd></div>`
+          : ""
+      }
     </dl>
     <div class="form-actions">
       <button type="button" class="btn btn-secondary" data-action="nav:devices">${icon("devices", "", 16)} Devices and pairing</button>
+      <button type="button" class="btn btn-secondary" data-action="update:check" ${app.updateChecking || app.updateInstalling ? "disabled" : ""}>${icon("refresh", "", 16)} ${app.updateChecking ? "Checking for updates…" : "Check for updates"}</button>
       <button type="button" class="btn btn-ghost is-danger" data-action="auth:logout">${icon("logout", "", 16)} Sign out</button>
     </div>
+    <div class="panel-note">${icon("refresh", "", 15)} Harmonia checks for updates automatically at start-up and installs verified releases.</div>
     <div class="panel-note">${icon("info", "", 15)} Your backend URL is ${
       /^https:\/\//i.test(app.auth.backend_url) ? "using HTTPS." : "not using HTTPS. Use an HTTPS address outside local development."
     } Session tokens live in Windows Credential Manager.</div>`;
@@ -417,7 +424,11 @@ function deviceRow(app: App, d: DeviceSummary): string {
   return `<div class="device-row">
     <span class="device-icon">${icon(platformIcon(d.platform), "", 20)}</span>
     <div class="device-meta"><strong>${esc(d.name)} ${current ? '<span class="badge-soft">This PC</span>' : ""}</strong><small><i class="online-dot ${d.online ? "is-on" : ""}"></i>${d.online ? "Online" : "Offline"} / ${esc(d.platform === "ios" ? "iPhone" : d.platform === "macos" ? "Mac" : d.platform)}</small></div>
-    ${current ? "" : `<button type="button" class="btn btn-ghost btn-sm" data-action="device:unlink" data-id="${esc(d.id)}" ${busy ? "disabled" : ""}>${busy ? "Unlinking…" : "Unlink"}</button>`}
+    ${
+      current
+        ? `<button type="button" class="btn btn-ghost btn-sm" data-action="device:unlink" data-id="${esc(d.id)}" aria-label="Sign out this PC" title="Sign out this PC">${icon("logout", "", 14)} Sign out this PC</button>`
+        : `<button type="button" class="btn btn-ghost btn-sm" data-action="device:unlink" data-id="${esc(d.id)}" aria-label="Disconnect ${esc(d.name)}" ${busy ? "disabled" : ""}>${icon("x", "", 14)} ${busy ? "Disconnecting…" : "Disconnect"}</button>`
+    }
   </div>`;
 }
 
@@ -471,6 +482,7 @@ export function renderDevicesModal(app: App): string {
         <div class="devices-side">
           <section class="devices-section">
             <div class="section-head"><h3>Your devices</h3><span class="section-count">${devices.length}</span></div>
+            <p class="devices-hint">Disconnect signs that device out immediately. It needs a new QR code to reconnect.</p>
             <div class="device-list">${devices.length ? devices.map((d) => deviceRow(app, d)).join("") : `<p class="queue-empty">No linked devices yet.</p>`}</div>
           </section>
           <section class="devices-section">

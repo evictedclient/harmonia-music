@@ -32,6 +32,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify tag matches iOS version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          spec_version=$(sed -n 's/.*MARKETING_VERSION: "\(.*\)"/\1/p' apps/ios/project.yml | head -1)
+          if [ "$tag_version" != "$spec_version" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match apps/ios/project.yml MARKETING_VERSION=${spec_version}."
+            exit 1
+          fi
+
       - name: Install Rust iOS target
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -145,7 +156,7 @@ jobs:
           NOTES="Unsigned, sideloadable iOS build of Harmonia ${TAG}. Compiled with no Apple account. Sign on your device with SideStore, AltStore or Sideloadly and your own Apple ID. Free Apple IDs expire after 7 days. See docs/SIDELOADING.md."
           attempt=0
           until gh release view "$TAG" >/dev/null 2>&1; do
-            if gh release create "$TAG" --title "Harmonia ${TAG}" --notes "$NOTES" --prerelease; then
+            if gh release create "$TAG" --title "Harmonia ${TAG}" --notes "$NOTES"; then
               break
             fi
             attempt=$((attempt + 1))

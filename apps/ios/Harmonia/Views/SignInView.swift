@@ -59,7 +59,6 @@ struct SignInView: View {
                 smoothing: 0.82,
                 mirror: false,
                 frame: nil,
-                isPlaying: true,
                 reduceMotion: false
             )
             .frame(height: 228)

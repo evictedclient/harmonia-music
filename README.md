@@ -15,27 +15,34 @@ all Rust.
   encrypts tokens at rest, pairs devices by QR, syncs playback state, settings,
   queues and history over WebSockets, and proxies Connect controls. Runs on a
   small Oracle Cloud VM with Docker and Caddy.
+- **Updates** — the Windows app checks for and auto-installs signed releases
+  through the Tauri updater (with manual check/install in Settings); the
+  iPhone app checks GitHub releases and links the new IPA for sideloading,
+  since iOS cannot self-update a sideloaded app.
 - **Automation** — GitHub Actions builds and tests Rust, packages the Windows
-  app, builds the backend image, and compiles an unsigned sideloadable iOS IPA
-  on a macOS runner. No Mac, TestFlight or paid Apple Developer account is
-  needed.
+  app (signed updater artifacts + `latest.json`), builds the backend image, and
+  compiles an unsigned sideloadable iOS IPA on a macOS runner. No Mac,
+  TestFlight or paid Apple Developer account is needed.
 
 Read [`docs/RESEARCH.md`](docs/RESEARCH.md) for the platform facts and limits
 that shaped the design, and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for
 the system design.
 
-## Downloads (v0.1.0)
+## Downloads
 
-Release page: <https://github.com/evictedclient/harmonia-music/releases/tag/v0.1.0>
-(prerelease). You still need your own Spotify developer app, Spotify Premium
-and a user-supplied Soloist build + API key.
+Latest release: <https://github.com/evictedclient/harmonia-music/releases/latest>.
+`v0.2.0` adds the PC-faithful iPhone visualizer relay, device disconnect
+controls and the desktop auto-updater; `v0.1.0` is the earlier prerelease.
+You still need your own Spotify developer app, Spotify Premium and a
+user-supplied Soloist build + API key.
 
 | Asset | Use |
 | --- | --- |
-| [`Harmonia-0.1.0-unsigned.ipa`](https://github.com/evictedclient/harmonia-music/releases/download/v0.1.0/Harmonia-0.1.0-unsigned.ipa) | Unsigned iPhone build; sideload with SideStore, AltStore or Sideloadly (see [`docs/SIDELOADING.md`](docs/SIDELOADING.md)) |
-| [`Harmonia_0.1.0_x64-setup.exe`](https://github.com/evictedclient/harmonia-music/releases/download/v0.1.0/Harmonia_0.1.0_x64-setup.exe) | Windows x64 installer |
-| [`Harmonia-windows-portable.zip`](https://github.com/evictedclient/harmonia-music/releases/download/v0.1.0/Harmonia-windows-portable.zip) | Portable Windows executable |
-| `ghcr.io/evictedclient/harmonia-music-backend:0.1.0` | Multi-arch backend image for Oracle Cloud (see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)) |
+| `Harmonia-<version>-unsigned.ipa` | Unsigned iPhone build; sideload with SideStore, AltStore or Sideloadly (see [`docs/SIDELOADING.md`](docs/SIDELOADING.md)) |
+| `Harmonia_<version>_x64-setup.exe` | Signed Windows x64 installer with auto-update support |
+| `Harmonia-windows-portable.zip` | Portable Windows executable |
+| `latest.json` | Tauri updater manifest used by the Windows app |
+| `ghcr.io/evictedclient/harmonia-music-backend:<version>` | Multi-arch backend image for Oracle Cloud (see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)) |
 
 ## Repository layout
 
@@ -98,9 +105,11 @@ Spotify redirect URI and getting your own Spotify Soloist build.
 - **iOS cannot stream full Spotify tracks in a third-party app.** Mobile
   playback uses the official Spotify app via Connect, controlled by Harmonia.
   Harmonia's built-in local-file player plays audio you own.
-- **Audio-reactive visuals** use system-output loopback on Windows. On iOS,
-  live FFT visuals run for local files; Spotify playback shows an ambient
-  visual because iOS does not allow capturing another app's audio.
+- **Audio-reactive visuals** use system-output loopback on Windows. The
+  iPhone mirrors the PC's live visualizer when the PC owns playback (compact
+  spectrum frames over the sync WebSocket, no audio) and runs live FFT for
+  local files; Spotify playback owned by the iPhone itself stays ambient
+  because iOS does not allow capturing another app's audio.
 - **Sideloaded builds are unsigned here.** SideStore, AltStore or Sideloadly
   signs on your device with your free Apple ID (7-day expiry, 3-app limit).
 

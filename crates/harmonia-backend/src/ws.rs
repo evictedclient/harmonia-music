@@ -17,9 +17,10 @@ use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use harmonia_protocol::{
     ClientMessage, DeviceSummary, HarmoniaSettings, PlaybackSnapshot, PlayerCommand, ServerMessage,
-    MAX_WS_MESSAGE_BYTES, PROTOCOL_VERSION,
+    VisualizerFrame, MAX_WS_MESSAGE_BYTES, PROTOCOL_VERSION, VISUALIZER_BAND_COUNT,
+    VISUALIZER_WAVE_COUNT,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -27,6 +28,8 @@ use tokio::sync::mpsc;
 const PENDING_TIMEOUT: Duration = Duration::from_secs(15);
 const FLOOD_WINDOW: Duration = Duration::from_secs(10);
 const FLOOD_LIMIT: u32 = 120;
+const FRAME_WINDOW: Duration = Duration::from_secs(1);
+const FRAME_LIMIT: usize = 45;
 
 #[derive(Debug)]
 struct ConnEntry {
@@ -45,11 +48,59 @@ struct HubState {
     conns: HashMap<String, HashMap<String, ConnEntry>>,
     owners: HashMap<String, String>,
     pending: HashMap<(String, String, String), PendingCommand>,
+    /// account_id -> (device_id -> connection id that requested visuals).
+    /// The connection id makes watcher state stale automatically when a device
+    /// reconnects and replaces its old socket.
+    watchers: HashMap<String, HashMap<String, String>>,
 }
 
 #[derive(Debug, Default)]
 pub struct Hub {
     state: Mutex<HubState>,
+}
+
+fn watcher_active_locked(state: &HubState, account_id: &str) -> bool {
+    let Some(watchers) = state.watchers.get(account_id) else {
+        return false;
+    };
+    let Some(conns) = state.conns.get(account_id) else {
+        return false;
+    };
+    watchers.iter().any(|(device_id, watcher_conn)| {
+        conns
+            .get(device_id)
+            .is_some_and(|entry| entry.conn_id == *watcher_conn)
+    })
+}
+
+struct FrameRateLimit {
+    recent: VecDeque<Instant>,
+}
+
+impl FrameRateLimit {
+    fn new() -> Self {
+        Self {
+            recent: VecDeque::with_capacity(FRAME_LIMIT),
+        }
+    }
+
+    /// Sliding one-second window: true while fewer than 45 frames were
+    /// accepted in the trailing second. Excess frames are dropped.
+    fn allow(&mut self) -> bool {
+        let now = Instant::now();
+        while self
+            .recent
+            .front()
+            .is_some_and(|then| now.duration_since(*then) >= FRAME_WINDOW)
+        {
+            self.recent.pop_front();
+        }
+        if self.recent.len() >= FRAME_LIMIT {
+            return false;
+        }
+        self.recent.push_back(now);
+        true
+    }
 }
 
 impl Hub {
@@ -140,6 +191,108 @@ impl Hub {
             }
         }
         offline
+    }
+
+    /// Add/remove a live visualizer watcher for a connection. Returns the new
+    /// aggregate watcher state when it changed, so the caller can broadcast it
+    /// after releasing the hub lock.
+    pub fn set_watcher(
+        &self,
+        account_id: &str,
+        device_id: &str,
+        conn_id: &str,
+        active: bool,
+    ) -> Option<bool> {
+        let mut state = self.lock();
+        let before = watcher_active_locked(&state, account_id);
+        if active {
+            state
+                .watchers
+                .entry(account_id.to_string())
+                .or_default()
+                .insert(device_id.to_string(), conn_id.to_string());
+        } else {
+            let mut empty = false;
+            if let Some(watchers) = state.watchers.get_mut(account_id) {
+                if watchers
+                    .get(device_id)
+                    .is_some_and(|stored| stored == conn_id)
+                {
+                    watchers.remove(device_id);
+                }
+                empty = watchers.is_empty();
+            }
+            if empty {
+                state.watchers.remove(account_id);
+            }
+        }
+        let after = watcher_active_locked(&state, account_id);
+        (before != after).then_some(after)
+    }
+
+    /// Remove a watcher when its socket ends. Returns the new aggregate state
+    /// when an entry owned by this connection was removed.
+    pub fn remove_watcher(&self, account_id: &str, device_id: &str, conn_id: &str) -> Option<bool> {
+        let mut state = self.lock();
+        let mut removed = false;
+        let mut empty = false;
+        if let Some(watchers) = state.watchers.get_mut(account_id) {
+            if watchers
+                .get(device_id)
+                .is_some_and(|stored| stored == conn_id)
+            {
+                watchers.remove(device_id);
+                removed = true;
+            }
+            empty = watchers.is_empty();
+        }
+        if empty {
+            state.watchers.remove(account_id);
+        }
+        if !removed {
+            return None;
+        }
+        Some(watcher_active_locked(&state, account_id))
+    }
+
+    /// True when at least one live connection is watching visuals.
+    pub fn watchers_active(&self, account_id: &str) -> bool {
+        let state = self.lock();
+        watcher_active_locked(&state, account_id)
+    }
+
+    /// Send a message only to live watcher connections of the account, except
+    /// `exclude_device`. Returns true when at least one target existed.
+    pub fn broadcast_to_watchers(
+        &self,
+        account_id: &str,
+        exclude_device: Option<&str>,
+        msg: ServerMessage,
+    ) -> bool {
+        let targets: Vec<mpsc::UnboundedSender<ServerMessage>> = {
+            let state = self.lock();
+            let mut targets = Vec::new();
+            if let (Some(watchers), Some(conns)) =
+                (state.watchers.get(account_id), state.conns.get(account_id))
+            {
+                for (device_id, watcher_conn) in watchers {
+                    if exclude_device == Some(device_id.as_str()) {
+                        continue;
+                    }
+                    if let Some(entry) = conns.get(device_id) {
+                        if entry.conn_id == *watcher_conn {
+                            targets.push(entry.tx.clone());
+                        }
+                    }
+                }
+            }
+            targets
+        };
+        let had_targets = !targets.is_empty();
+        for tx in targets {
+            let _ = tx.send(msg.clone());
+        }
+        had_targets
     }
 
     /// Remove a device's connection (logout or revocation). Returns true when
@@ -561,6 +714,9 @@ async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
     };
     let _ = tx.send(hello);
     let _ = tx.send(sync_state);
+    if state.hub().watchers_active(&account_id) {
+        let _ = tx.send(ServerMessage::VisualizerWatchState { active: true });
+    }
 
     if newly_online {
         state.hub().broadcast(
@@ -580,6 +736,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
     let (mut sender, mut receiver) = socket.split();
     let mut flood_window_start = Instant::now();
     let mut flood_count: u32 = 0;
+    let mut frame_limiter = FrameRateLimit::new();
     let mut sweep = tokio::time::interval(Duration::from_secs(1));
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -609,7 +766,16 @@ async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
                             close_with_code(&mut sender, 1008, "session_revoked").await;
                             break;
                         }
-                        if flood_exceeded(&mut flood_window_start, &mut flood_count) {
+                        let parsed: Result<ClientMessage, _> = serde_json::from_str(text.as_str());
+                        let is_visualizer_frame =
+                            matches!(parsed, Ok(ClientMessage::VisualizerFrame { .. }));
+                        if is_visualizer_frame {
+                            // Live visual frames have their own drop-only cap and
+                            // never count toward the general message flood limit.
+                            if !frame_limiter.allow() {
+                                continue;
+                            }
+                        } else if flood_exceeded(&mut flood_window_start, &mut flood_count) {
                             let _ = send_direct(&mut sender, &ServerMessage::Error {
                                 code: "rate_limited".into(),
                                 message: "Too many messages. Reconnect after a short pause.".into(),
@@ -617,7 +783,6 @@ async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
                             close_with_code(&mut sender, 1008, "rate_limited").await;
                             break;
                         }
-                        let parsed: Result<ClientMessage, _> = serde_json::from_str(text.as_str());
                         match parsed {
                             Err(_) => {
                                 let _ = send_direct(&mut sender, &ServerMessage::Error {
@@ -626,7 +791,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
                                 }).await;
                             }
                             Ok(message) => {
-                                match process_client_message(&state, &auth, message).await {
+                                match process_client_message(&state, &auth, &conn_id, message).await {
                                     Ok((direct, close)) => {
                                         let mut failed = false;
                                         for reply in direct {
@@ -682,6 +847,16 @@ async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
             },
         );
     }
+    if let Some(active) = state
+        .hub()
+        .remove_watcher(&account_id, &device_id, &conn_id)
+    {
+        state.hub().broadcast(
+            &account_id,
+            None,
+            ServerMessage::VisualizerWatchState { active },
+        );
+    }
 }
 
 async fn db_touch_device(state: &AppState, device_id: &str, now: i64) {
@@ -698,6 +873,24 @@ fn valid_command_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_graphic() && !b.is_ascii_whitespace())
+}
+
+fn valid_visualizer_frame(frame: &VisualizerFrame) -> bool {
+    if frame.bands.len() != VISUALIZER_BAND_COUNT
+        || frame.waveform.len() != VISUALIZER_WAVE_COUNT
+        || frame.sample_rate > 192_000
+    {
+        return false;
+    }
+    let unit = |value: f32| value.is_finite() && (0.0..=1.0).contains(&value);
+    unit(frame.rms)
+        && unit(frame.peak)
+        && unit(frame.energy)
+        && frame.bands.iter().all(|value| unit(*value))
+        && frame
+            .waveform
+            .iter()
+            .all(|value| value.is_finite() && (-1.0..=1.0).contains(value))
 }
 
 fn valid_playback_uri(uri: &str, allow_any_spotify: bool) -> bool {
@@ -748,6 +941,7 @@ fn sanitize_snapshot(mut snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
 async fn process_client_message(
     state: &AppState,
     auth: &AuthDevice,
+    conn_id: &str,
     message: ClientMessage,
 ) -> Result<(Vec<ServerMessage>, bool), AppError> {
     let account_id = auth.account_id.as_str();
@@ -782,7 +976,13 @@ async fn process_client_message(
                     snapshot: Box::new(snapshot),
                 },
             );
-            Ok((Vec::new(), false))
+            let mut direct = Vec::new();
+            // A phone may already be watching when playback moves to this
+            // device; tell the new owner to start capturing/relaying.
+            if state.hub().watchers_active(account_id) {
+                direct.push(ServerMessage::VisualizerWatchState { active: true });
+            }
+            Ok((direct, false))
         }
         ClientMessage::RemoteCommand {
             target_device_id,
@@ -960,6 +1160,41 @@ async fn process_client_message(
             )
             .await?;
             Ok((vec![ServerMessage::HistoryStored { id, played_at }], false))
+        }
+        ClientMessage::VisualizerWatch { active } => {
+            if let Some(active) = state
+                .hub()
+                .set_watcher(account_id, device_id, conn_id, active)
+            {
+                state.hub().broadcast(
+                    account_id,
+                    Some(device_id),
+                    ServerMessage::VisualizerWatchState { active },
+                );
+            }
+            Ok((Vec::new(), false))
+        }
+        ClientMessage::VisualizerFrame { frame } => {
+            if !valid_visualizer_frame(&frame) {
+                return Ok((
+                    vec![ServerMessage::Error {
+                        code: "bad_request".into(),
+                        message: "Invalid visualizer frame.".into(),
+                    }],
+                    false,
+                ));
+            }
+            state.hub().broadcast_to_watchers(
+                account_id,
+                Some(device_id),
+                ServerMessage::VisualizerFrame {
+                    from_device_id: auth.device_id.clone(),
+                    from_device_name: auth.device_name.clone(),
+                    frame: Box::new(frame),
+                    sent_at_ms: now_ms(),
+                },
+            );
+            Ok((Vec::new(), false))
         }
     }
 }

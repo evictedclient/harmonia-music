@@ -27,16 +27,17 @@ fn validate_token_id(value: &str, label: &str) -> Result<String, BridgeError> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
-        return Err(BridgeError::validation(format!("That {label} is not valid.")));
+        return Err(BridgeError::validation(format!(
+            "That {label} is not valid."
+        )));
     }
     Ok(trimmed.to_string())
 }
 
 fn validate_spotify_uri(value: &str, kinds: &[&str], label: &str) -> Result<String, BridgeError> {
     let trimmed = value.trim();
-    let valid_shape = trimmed.len() >= 10
-        && trimmed.len() <= 250
-        && trimmed.starts_with("spotify:");
+    let valid_shape =
+        trimmed.len() >= 10 && trimmed.len() <= 250 && trimmed.starts_with("spotify:");
     let parts: Vec<&str> = trimmed.split(':').collect();
     let valid_parts = parts.len() >= 3
         && parts.iter().all(|part| {
@@ -76,7 +77,9 @@ fn validate_player_command(command: &PlayerCommand) -> Result<(), BridgeError> {
         | PlayerCommand::Deactivate => {}
         PlayerCommand::Seek { position_ms } => {
             if *position_ms > 86_400_000 {
-                return Err(BridgeError::validation("That seek position is out of range."));
+                return Err(BridgeError::validation(
+                    "That seek position is out of range.",
+                ));
             }
         }
         PlayerCommand::SetVolume { volume } => {
@@ -169,12 +172,7 @@ pub async fn auth_cancel(app: AppHandle, state: Host<'_>) -> Result<AuthState, B
 #[tauri::command(rename_all = "snake_case")]
 pub async fn auth_logout(app: AppHandle, state: Host<'_>) -> Result<AuthState, BridgeError> {
     let state = host(&state);
-    let token = state
-        .auth
-        .lock()
-        .expect("auth lock poisoned")
-        .token
-        .clone();
+    let token = state.auth.lock().expect("auth lock poisoned").token.clone();
     if let Some(pair) = token {
         let url = format!("{}/v1/logout", state.backend_url());
         let _ = state
@@ -526,7 +524,15 @@ pub async fn library_contains(
     for uri in &uris {
         clean.push(validate_spotify_uri(
             uri,
-            &["track", "album", "artist", "playlist", "show", "episode", "audiobook"],
+            &[
+                "track",
+                "album",
+                "artist",
+                "playlist",
+                "show",
+                "episode",
+                "audiobook",
+            ],
             "library item",
         )?);
     }
@@ -558,7 +564,15 @@ pub async fn library_set_saved(
     let state = host(&state);
     let uri = validate_spotify_uri(
         &uri,
-        &["track", "album", "artist", "playlist", "show", "episode", "audiobook"],
+        &[
+            "track",
+            "album",
+            "artist",
+            "playlist",
+            "show",
+            "episode",
+            "audiobook",
+        ],
         "library item",
     )?;
     let method = if saved { Method::PUT } else { Method::DELETE };
@@ -584,9 +598,7 @@ pub async fn playlist_create(
     let state = host(&state);
     let name = validate_text(&name, "Playlist name", 1, 100)?;
     let description = match description {
-        Some(text) if !text.trim().is_empty() => {
-            Some(validate_text(&text, "Description", 1, 300)?)
-        }
+        Some(text) if !text.trim().is_empty() => Some(validate_text(&text, "Description", 1, 300)?),
         _ => None,
     };
     let mut body = serde_json::Map::new();
@@ -636,7 +648,9 @@ pub async fn playlist_add_items(
     body.insert("uris".into(), json!(uris));
     if let Some(position) = position {
         if position < 0 || position > 1_000_000 {
-            return Err(BridgeError::validation("That playlist position is out of range."));
+            return Err(BridgeError::validation(
+                "That playlist position is out of range.",
+            ));
         }
         body.insert("position".into(), json!(position));
     }
@@ -666,7 +680,9 @@ pub async fn playlist_remove_items(
     body.insert("uris".into(), json!(uris));
     if let Some(snapshot) = snapshot_id.filter(|s| !s.is_empty()) {
         if snapshot.len() > 200 || snapshot.chars().any(char::is_control) {
-            return Err(BridgeError::validation("That playlist snapshot is not valid."));
+            return Err(BridgeError::validation(
+                "That playlist snapshot is not valid.",
+            ));
         }
         body.insert("snapshot_id".into(), Value::String(snapshot));
     }
@@ -694,20 +710,26 @@ pub async fn playlist_reorder_items(
     let state = host(&state);
     let id = validate_token_id(&playlist_id, "playlist ID")?;
     if !(0..=1_000_000).contains(&range_start) || !(0..=1_000_000).contains(&insert_before) {
-        return Err(BridgeError::validation("That playlist position is out of range."));
+        return Err(BridgeError::validation(
+            "That playlist position is out of range.",
+        ));
     }
     let mut body = serde_json::Map::new();
     body.insert("range_start".into(), json!(range_start));
     body.insert("insert_before".into(), json!(insert_before));
     if let Some(length) = range_length {
         if !(1..=100).contains(&length) {
-            return Err(BridgeError::validation("That reorder length is out of range."));
+            return Err(BridgeError::validation(
+                "That reorder length is out of range.",
+            ));
         }
         body.insert("range_length".into(), json!(length));
     }
     if let Some(snapshot) = snapshot_id.filter(|s| !s.is_empty()) {
         if snapshot.len() > 200 || snapshot.chars().any(char::is_control) {
-            return Err(BridgeError::validation("That playlist snapshot is not valid."));
+            return Err(BridgeError::validation(
+                "That playlist snapshot is not valid.",
+            ));
         }
         body.insert("snapshot_id".into(), Value::String(snapshot));
     }
@@ -777,15 +799,7 @@ pub async fn history_list(
     let limit = limit.unwrap_or(50).clamp(1, 100);
     let offset = offset.unwrap_or(0).clamp(0, 1_000_000);
     let query = vec![("limit", limit.to_string()), ("offset", offset.to_string())];
-    backend::api_json::<HistoryPage>(
-        &state,
-        &app,
-        Method::GET,
-        "/v1/history",
-        &query,
-        None,
-    )
-    .await
+    backend::api_json::<HistoryPage>(&state, &app, Method::GET, "/v1/history", &query, None).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -818,6 +832,15 @@ pub async fn visualizer_set_active(
     active: bool,
 ) -> Result<AudioStatus, BridgeError> {
     let state = host(&state);
-    Ok(audio::set_active(&state, &app, active))
+    Ok(audio::set_local_active(&state, &app, active))
 }
 
+#[tauri::command(rename_all = "snake_case")]
+pub async fn update_check(app: AppHandle) -> Result<crate::updater::UpdateInfo, BridgeError> {
+    crate::updater::check_for_update(&app).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn update_install(app: AppHandle) -> Result<(), BridgeError> {
+    crate::updater::install_update(&app).await
+}

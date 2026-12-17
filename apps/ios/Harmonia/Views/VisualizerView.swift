@@ -1,5 +1,147 @@
+import Combine
 import Foundation
 import SwiftUI
+
+// MARK: - Remote visualizer feed
+
+/// Holds spectrum frames relayed from the PC. Kept separate from AppModel so
+/// 30 fps updates only invalidate the visualizer stage, not every screen.
+@MainActor
+final class RemoteVisualizerFeed: ObservableObject {
+    @Published private(set) var frame: SpectrumFrame? = nil
+    @Published private(set) var live: Bool = false
+
+    private var staleTask: Task<Void, Never>?
+    private var generation: UInt64 = 0
+    private var frameSerial: UInt64 = 0
+
+    func push(_ incoming: VisualizerFrame) {
+        var converted = incoming.asSpectrumFrame()
+        frameSerial &+= 1
+        converted.serial = frameSerial
+        frame = converted
+        live = true
+        generation &+= 1
+        let token = generation
+        staleTask?.cancel()
+        staleTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 1_100_000_000)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.generation == token else { return }
+            self.live = false
+        }
+    }
+
+    func clear() {
+        staleTask?.cancel()
+        staleTask = nil
+        generation &+= 1
+        frame = nil
+        live = false
+    }
+}
+
+// MARK: - Shared helpers
+
+struct RGBColor {
+    var r: Double
+    var g: Double
+    var b: Double
+
+    init(r: Double, g: Double, b: Double) {
+        self.r = r
+        self.g = g
+        self.b = b
+    }
+
+    init(hex: UInt32) {
+        self.r = Double((hex >> 16) & 0xFF)
+        self.g = Double((hex >> 8) & 0xFF)
+        self.b = Double(hex & 0xFF)
+    }
+
+    func color(_ alpha: Double = 1) -> Color {
+        Color(
+            .sRGB,
+            red: r / 255.0,
+            green: g / 255.0,
+            blue: b / 255.0,
+            opacity: VisualMath.clamp01(alpha)
+        )
+    }
+}
+
+private enum VisualMath {
+    static func clamp01(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(1, max(0, value))
+    }
+
+    static func clamp(_ value: Double, _ lower: Double, _ upper: Double) -> Double {
+        guard value.isFinite else { return lower }
+        return min(upper, max(lower, value))
+    }
+
+    static func rgba(_ color: RGBColor, _ alpha: Double) -> Color {
+        color.color(alpha)
+    }
+
+    static func mix(_ a: RGBColor, _ b: RGBColor, _ t: Double) -> RGBColor {
+        let amount = t.isFinite ? t : 0
+        return RGBColor(
+            r: min(255, max(0, (a.r + (b.r - a.r) * amount).rounded())),
+            g: min(255, max(0, (a.g + (b.g - a.g) * amount).rounded())),
+            b: min(255, max(0, (a.b + (b.b - a.b) * amount).rounded()))
+        )
+    }
+
+    /// JavaScript `Math.round` for non-negative values (round half up).
+    static func jsRound(_ value: Double) -> Double {
+        floor(value + 0.5)
+    }
+}
+
+struct VisualPalette {
+    let a: RGBColor
+    let b: RGBColor
+    let c: RGBColor
+
+    init(_ palette: VisualizerPalette) {
+        switch palette {
+        case .lantern:
+            a = RGBColor(hex: 0xF3C969)
+            b = RGBColor(hex: 0xFF9B6B)
+            c = RGBColor(hex: 0xF4EDDF)
+        case .tidal:
+            a = RGBColor(hex: 0x62E0CF)
+            b = RGBColor(hex: 0x4AA8C9)
+            c = RGBColor(hex: 0xDCFFF8)
+        case .orchid:
+            a = RGBColor(hex: 0xB8A1FF)
+            b = RGBColor(hex: 0xF09AE0)
+            c = RGBColor(hex: 0xFFE8FA)
+        case .coral:
+            a = RGBColor(hex: 0xFF7E6B)
+            b = RGBColor(hex: 0xFFB56B)
+            c = RGBColor(hex: 0xFFE7D6)
+        case .mono:
+            a = RGBColor(hex: 0xF4EDDF)
+            b = RGBColor(hex: 0xA9B9BE)
+            c = RGBColor(hex: 0x6D7F85)
+        }
+    }
+}
+
+private func point(_ x: Double, _ y: Double) -> CGPoint {
+    CGPoint(x: x, y: y)
+}
+
+private func rect(_ x: Double, _ y: Double, _ width: Double, _ height: Double) -> CGRect {
+    CGRect(x: x, y: y, width: width, height: height)
+}
 
 // MARK: - Visual state
 
@@ -8,183 +150,245 @@ struct VisualParticle {
     var y: Double
     var vx: Double
     var vy: Double
-    var life: Double
     var size: Double
-    var band: Double
+    var seed: Double
+    var alpha: Double
 }
 
-struct VisualState {
-    var bands: [Double]
-    var peaks: [Double]
-    var waveform: [Double]
-    var pulse: Double
-    var time: Double
-    var rms: Double
-    var particles: [VisualParticle]
+struct VisualRenderState {
+    let mode: VisualizerMode
+    let bands: [Double]
+    let peaks: [Double]
+    let waveform: [Double]
+    let particles: [VisualParticle]
+    let t: Double
+    let dt: Double
+    let live: Bool
+    let motion: Double
+    let beat: Double
+    let energy: Double
+    let palette: VisualPalette
+    let mirror: Bool
+    let reduce: Bool
+    let rotation: Double
 }
+
+// MARK: - Engine (port of apps/desktop/src/visualizer.ts)
 
 /// Retains smoothing state across `TimelineView` ticks. Reference type stored
 /// in `@State`; mutated only from the SwiftUI render pass on the main thread.
 final class VisualizerEngine {
     static let bandCount = 64
     static let waveCount = 128
-    static let particleCount = 64
 
     private var bands = [Double](repeating: 0, count: VisualizerEngine.bandCount)
     private var peaks = [Double](repeating: 0, count: VisualizerEngine.bandCount)
-    private var waveform = [Double](repeating: 0, count: VisualizerEngine.waveCount)
+    private var wave = [Double](repeating: 0, count: VisualizerEngine.waveCount)
     private var particles: [VisualParticle] = []
-    private var pulse: Double = 0
-    private var time: Double = 0
-    private var lastDate: Date?
-    private var rng: UInt64 = 0x9E37_79B9_7F4A_7C15
-
-    init() {
-        for _ in 0..<VisualizerEngine.particleCount {
-            particles.append(makeParticle(energy: 0.2, burst: false))
-        }
-    }
+    private var particlesInitialized = false
+    private var started: TimeInterval?
+    private var last: TimeInterval = 0
+    private var frameAt: TimeInterval = 0
+    private var lastFrame: SpectrumFrame?
+    private var rotation: Double = 0
+    private var beatPulse: Double = 0
+    private var energy: Double = 0
 
     func step(
         frame: SpectrumFrame?,
         date: Date,
-        isPlaying: Bool,
         sensitivity: Double,
         smoothing: Double,
-        reduceMotion: Bool
-    ) -> VisualState {
+        mirror: Bool,
+        mode: VisualizerMode,
+        palette: VisualizerPalette,
+        reduceMotion: Bool,
+        size: CGSize
+    ) -> VisualRenderState {
         let now = date.timeIntervalSinceReferenceDate
-        var dt = lastDate.map { now - $0.timeIntervalSinceReferenceDate } ?? (1.0 / 30.0)
-        lastDate = date
-        dt = min(max(dt, 0.001), 0.1)
-        if reduceMotion { dt *= 0.35 }
-        time += dt
+        if started == nil {
+            started = now
+            last = now
+        }
+        let t = now - (started ?? now)
+        let dt = min(0.05, max(0, now - last))
+        last = now
 
-        let clampedSensitivity = min(2.0, max(0.5, sensitivity.isFinite ? sensitivity : 1.0))
-        let clampedSmoothing = min(0.95, max(0.0, smoothing.isFinite ? smoothing : 0.72))
-        let baseFollow = 1.0 - clampedSmoothing * 0.92
-        let frameScale = min(2.0, max(0.2, dt * 30.0))
+        let w = Double(size.width)
+        let h = Double(size.height)
+        if !particlesInitialized && w > 1 && h > 1 {
+            particles = Self.makeParticles(count: 72, w: w, h: h)
+            particlesInitialized = true
+        }
 
-        var targetBands = [Double](repeating: 0, count: VisualizerEngine.bandCount)
-        var targetWave = [Double](repeating: 0, count: VisualizerEngine.waveCount)
-        var targetPulse = 0.0
-        var targetEnergy = 0.0
+        let sens = sensitivity.isFinite ? sensitivity : 1.0
+        let smooth = VisualMath.clamp(smoothing.isFinite ? smoothing : 0.72, 0, 0.95)
+        let motion = reduceMotion ? 0.25 : 1.0
 
+        var liveNow = false
         if let frame {
-            let bandTotal = min(VisualizerEngine.bandCount, frame.bands.count)
-            if bandTotal > 0 {
-                for i in 0..<VisualizerEngine.bandCount {
-                    let sourceIndex = min(bandTotal - 1, i * bandTotal / VisualizerEngine.bandCount)
-                    let value = Double(frame.bands[sourceIndex]) * clampedSensitivity
-                    targetBands[i] = max(0.0, min(1.5, value))
-                }
+            let isNewFrame: Bool
+            if let previous = lastFrame {
+                isNewFrame = previous != frame
+            } else {
+                isNewFrame = true
             }
-            let waveTotal = min(VisualizerEngine.waveCount, frame.waveform.count)
-            if waveTotal > 0 {
-                for i in 0..<VisualizerEngine.waveCount {
-                    let sourceIndex = min(waveTotal - 1, i * waveTotal / VisualizerEngine.waveCount)
-                    let value = Double(frame.waveform[sourceIndex]) * (0.7 + 0.3 * clampedSensitivity)
-                    targetWave[i] = max(-1.0, min(1.0, value))
-                }
+            if isNewFrame {
+                lastFrame = frame
+                frameAt = now
+                if frame.beat { beatPulse = 1 }
+                energy += (Double(frame.energy) - energy) * 0.25
             }
-            targetPulse = frame.beat ? 1.0 : 0.0
-            targetEnergy = max(0.0, min(1.0, Double(frame.energy)))
+            liveNow = now - frameAt <= 0.9
         } else {
-            // Ambient idle motion. Clearly not audio-reactive: low amplitude,
-            // slow phase, scaled further by Reduce Motion.
-            let amp = reduceMotion ? 0.22 : (isPlaying ? 0.55 : 0.34)
-            for i in 0..<VisualizerEngine.bandCount {
-                let u = Double(i) / Double(VisualizerEngine.bandCount - 1)
-                let envelope = sin(u * .pi)
-                let slow = 0.5 + 0.5 * sin(time * 0.85 + u * 6.2)
-                let drift = 0.5 + 0.5 * sin(time * 0.55 - u * 9.5 + 1.4)
-                targetBands[i] = envelope * (slow * 0.62 + drift * 0.38) * amp
-            }
-            for i in 0..<VisualizerEngine.waveCount {
-                let u = Double(i) / Double(VisualizerEngine.waveCount - 1)
-                targetWave[i] = sin(u * .pi * 2.0 + time * 0.9) * amp * 0.55 * sin(u * .pi)
-            }
-            targetEnergy = 0.12 * amp
+            lastFrame = nil
         }
 
-        for i in 0..<VisualizerEngine.bandCount {
-            let current = bands[i]
-            let target = max(0.0, min(1.0, targetBands[i]))
-            let attack = max(0.22, min(0.92, baseFollow * 1.3))
-            let release = max(0.03, baseFollow * 0.55)
-            let rate = min(1.0, (target > current ? attack : release) * frameScale)
-            let next = current + (target - current) * rate
-            bands[i] = max(0.0, min(1.0, next))
-            let decayed = peaks[i] - dt * (reduceMotion ? 0.14 : 0.42)
-            peaks[i] = max(bands[i], max(target, decayed))
-        }
-        let waveRate = min(1.0, (0.45 + baseFollow * 0.35) * frameScale)
-        for i in 0..<VisualizerEngine.waveCount {
-            waveform[i] += (targetWave[i] - waveform[i]) * waveRate
-        }
-        pulse = max(targetPulse, pulse - dt * 2.6)
-        pulse = max(0.0, min(1.0, pulse))
-
-        // Drift particles: gentle rise, beat bursts, respawn at the bottom.
-        let energy = targetEnergy * (frame == nil ? 0.6 : 1.0)
-        let motion = reduceMotion ? 0.3 : 1.0
-        for index in particles.indices {
-            particles[index].life -= dt * (0.30 + energy * 0.42)
-            let sway = sin(time * 0.9 + particles[index].band * 9.0) * 0.018
-            particles[index].x += (particles[index].vx + sway) * dt * motion
-            particles[index].y += particles[index].vy * dt * (0.65 + energy * 1.15) * motion
-            let p = particles[index]
-            if p.life <= 0 || p.y < -0.08 || p.x < -0.08 || p.x > 1.08 {
-                particles[index] = makeParticle(energy: energy, burst: false)
-            }
-        }
-        if pulse > 0.86 && !reduceMotion {
-            for index in 0..<min(10, particles.count) {
-                particles[index] = makeParticle(energy: 1.0, burst: true)
-            }
+        beatPulse *= exp(-dt * (reduceMotion ? 3 : 5.6))
+        rotation += dt * 0.055 * motion
+        if !liveNow {
+            energy += (0.06 - energy) * min(1, dt * 1.5)
         }
 
-        let rms: Double
-        if let frame {
-            rms = Double(frame.rms)
+        var targetBands = [Double](repeating: 0, count: Self.bandCount)
+        if liveNow, let frame {
+            for i in 0..<Self.bandCount {
+                let raw = i < frame.bands.count ? Double(frame.bands[i]) : 0
+                targetBands[i] = VisualMath.clamp01(raw * sens)
+            }
         } else {
-            rms = bands.reduce(0, +) / Double(VisualizerEngine.bandCount) * 0.4
+            for i in 0..<Self.bandCount {
+                let u = Double(i) / Double(Self.bandCount - 1)
+                let base = (1 - u) * 0.11 + 0.025
+                let swell = 0.07 * sin(t * 0.55 + u * 5.2) + 0.035 * sin(t * 0.31 - Double(i) * 0.42)
+                targetBands[i] = VisualMath.clamp01(base + swell + 0.018 * sin(t * 1.2 + Double(i)))
+            }
         }
 
-        return VisualState(
+        let tau = 0.035 + smooth * 0.34
+        let k = 1 - exp(-dt / tau)
+        let reset = bands.allSatisfy { $0 == 0 } && wave.allSatisfy { $0 == 0 }
+        let kk = reset ? 1.0 : k
+
+        for i in 0..<Self.bandCount {
+            let goal = targetBands[i]
+            bands[i] += (goal - bands[i]) * kk
+            let decay = dt * (reduceMotion ? 0.12 : 0.28)
+            peaks[i] = max(bands[i], peaks[i] - decay)
+        }
+
+        for i in 0..<Self.waveCount {
+            var goal = 0.0
+            if liveNow, let frame {
+                let raw = i < frame.waveform.count ? Double(frame.waveform[i]) : 0
+                goal = raw * sens
+            } else {
+                let x = Double(i) / Double(Self.waveCount - 1)
+                goal = 0.12 * sin(x * 9 + t * 0.7) + 0.06 * sin(x * 21 - t * 0.45)
+            }
+            goal = VisualMath.clamp(goal, -1, 1)
+            wave[i] += (goal - wave[i]) * kk
+        }
+
+        let beat = min(1.0, beatPulse * (0.55 + 0.45 * motion))
+        let energyValue = min(1.0, energy * (0.4 + 0.6 * motion))
+        let paletteRGB = VisualPalette(palette)
+
+        if mode == .drift && w > 1 && h > 1 {
+            updateDriftParticles(
+                w: w,
+                h: h,
+                t: t,
+                dt: dt,
+                energy: energyValue,
+                motion: motion,
+                reduce: reduceMotion
+            )
+        }
+
+        return VisualRenderState(
+            mode: mode,
             bands: bands,
             peaks: peaks,
-            waveform: waveform,
-            pulse: pulse,
-            time: time,
-            rms: rms,
-            particles: particles
+            waveform: wave,
+            particles: particles,
+            t: t,
+            dt: dt,
+            live: liveNow,
+            motion: motion,
+            beat: beat,
+            energy: energyValue,
+            palette: paletteRGB,
+            mirror: mirror,
+            reduce: reduceMotion,
+            rotation: rotation
         )
     }
 
-    private func random() -> Double {
-        rng ^= rng << 13
-        rng ^= rng >> 7
-        rng ^= rng << 17
-        return Double(rng % 10_000) / 10_000.0
+    private func updateDriftParticles(
+        w: Double,
+        h: Double,
+        t: Double,
+        dt: Double,
+        energy: Double,
+        motion: Double,
+        reduce: Bool
+    ) {
+        let baseY = h * 0.88
+        let rawCount = (w * h) / 7200.0
+        let maxParticles = Int(min(84.0, max(34.0, VisualMath.jsRound(rawCount))))
+        while particles.count < maxParticles {
+            let idx = particles.count
+            let modBase = max(1.0, floor(baseY))
+            particles.append(VisualParticle(
+                x: (sin(Double(idx) * 99.7) * 0.5 + 0.5) * w,
+                y: baseY - Double(idx * 37).truncatingRemainder(dividingBy: modBase),
+                vx: sin(Double(idx) * 4.2) * 8,
+                vy: -(8 + Double(idx % 9) * 2),
+                size: 1 + Double(idx % 5) * 0.5,
+                seed: Double(idx) * 13.37,
+                alpha: 0.3 + Double(idx % 4) * 0.14
+            ))
+        }
+
+        let activeCount = min(maxParticles, particles.count)
+        let speedScale = motion * (0.55 + energy * 1.7) + 0.1
+        for i in 0..<activeCount {
+            let bandPosition = VisualMath.clamp01(particles[i].x / w)
+            let bandIndex = min(Self.bandCount - 1, max(0, Int(floor(bandPosition * Double(Self.bandCount - 1)))))
+            let band = bands[bandIndex]
+            if !reduce {
+                particles[i].x += (particles[i].vx * 0.35 + sin(t * 0.7 + particles[i].seed) * 9 + (band - 0.2) * 16) * dt * motion
+                particles[i].y += (particles[i].vy * speedScale) * dt
+            }
+            if particles[i].y < h * 0.08 {
+                particles[i].y = baseY - 4
+                particles[i].x = (particles[i].x + w * 0.37 + particles[i].seed).truncatingRemainder(dividingBy: w)
+            }
+            if particles[i].x < -8 { particles[i].x = w + 6 }
+            if particles[i].x > w + 8 { particles[i].x = -6 }
+        }
     }
 
-    private func makeParticle(energy: Double, burst: Bool) -> VisualParticle {
-        let band = random()
-        let x: Double
-        let y: Double
-        if burst {
-            x = 0.5 + (random() - 0.5) * 0.34
-            y = 0.62 + random() * 0.08
-        } else {
-            x = random()
-            y = 0.96 + random() * 0.06
+    private static func makeParticles(count: Int, w: Double, h: Double) -> [VisualParticle] {
+        var out: [VisualParticle] = []
+        out.reserveCapacity(count)
+        var seed: UInt32 = 1234567
+        func rnd() -> Double {
+            seed = seed &* 1664525 &+ 1013904223
+            return Double(seed) / 4294967296.0
         }
-        let vx = (random() - 0.5) * 0.08
-        let vy = -(0.035 + random() * 0.085) * (0.55 + energy)
-        let life = 0.55 + random() * 0.85
-        let size = 0.9 + random() * 2.1
-        return VisualParticle(x: x, y: y, vx: vx, vy: vy, life: life, size: size, band: band)
+        for _ in 0..<count {
+            let x = rnd() * w
+            let y = rnd() * h
+            let vx = (rnd() - 0.5) * 8
+            let vy = -(6 + rnd() * 18)
+            let size = 0.8 + rnd() * 2.2
+            let particleSeed = rnd() * 100
+            let alpha = 0.25 + rnd() * 0.6
+            out.append(VisualParticle(x: x, y: y, vx: vx, vy: vy, size: size, seed: particleSeed, alpha: alpha))
+        }
+        return out
     }
 }
 
@@ -197,7 +401,6 @@ struct VisualizerView: View {
     var smoothing: Double = 0.72
     var mirror: Bool = false
     let frame: SpectrumFrame?
-    var isPlaying: Bool = false
     var reduceMotion: Bool = false
 
     @State private var engine = VisualizerEngine()
@@ -208,19 +411,15 @@ struct VisualizerView: View {
                 let state = engine.step(
                     frame: frame,
                     date: timeline.date,
-                    isPlaying: isPlaying,
                     sensitivity: sensitivity,
                     smoothing: smoothing,
-                    reduceMotion: reduceMotion
-                )
-                VisualizerPainter.draw(
+                    mirror: mirror,
                     mode: mode,
                     palette: palette,
-                    state: state,
-                    mirror: mirror,
-                    context: &context,
+                    reduceMotion: reduceMotion,
                     size: size
                 )
+                VisualizerPainter.draw(state: state, context: &context, size: size)
             }
         }
         .background(Color.abyss)
@@ -229,410 +428,603 @@ struct VisualizerView: View {
     }
 }
 
-// MARK: - Painter
+// MARK: - Painter (port of apps/desktop/src/visualizer.ts)
 
 enum VisualizerPainter {
-    static func draw(
-        mode: VisualizerMode,
-        palette: VisualizerPalette,
-        state: VisualState,
-        mirror: Bool,
-        context: inout GraphicsContext,
-        size: CGSize
-    ) {
+    static func draw(state: VisualRenderState, context: inout GraphicsContext, size: CGSize) {
         guard size.width > 1, size.height > 1 else { return }
-        let rect = CGRect(origin: .zero, size: size)
-        let stops = palette.stops
-        context.fill(
-            Path(rect),
-            with: .linearGradient(
-                Gradient(colors: [Color(hex: 0x0C2530), Color(hex: 0x081B25), Color.abyss]),
-                startPoint: CGPoint(x: 0, y: 0),
-                endPoint: CGPoint(x: 0, y: size.height)
-            )
-        )
-        let glowRadius = max(size.width, size.height) * 0.72
-        context.fill(
-            Path(rect),
-            with: .radialGradient(
-                Gradient(colors: [stops.a.opacity(0.10 + 0.16 * state.pulse), Color.clear]),
-                center: CGPoint(x: size.width / 2, y: size.height * 0.55),
-                startRadius: 0,
-                endRadius: glowRadius
-            )
-        )
-        switch mode {
+        switch state.mode {
         case .spectrum:
-            drawSpectrum(stops: stops, state: state, mirror: mirror, context: &context, size: size)
+            drawSpectrum(state, context: &context, size: size)
         case .bloom:
-            drawBloom(stops: stops, state: state, mirror: mirror, context: &context, size: size)
+            drawBloom(state, context: &context, size: size)
         case .ribbon:
-            drawRibbon(stops: stops, state: state, mirror: mirror, context: &context, size: size)
+            drawRibbon(state, context: &context, size: size)
         case .drift:
-            drawDrift(stops: stops, state: state, mirror: mirror, context: &context, size: size)
+            drawDrift(state, context: &context, size: size)
         case .horizon:
-            drawHorizon(stops: stops, state: state, mirror: mirror, context: &context, size: size)
+            drawHorizon(state, context: &context, size: size)
         }
     }
 
-    private static func clamp01(_ value: Double) -> Double {
-        max(0.0, min(1.0, value.isFinite ? value : 0.0))
+    // MARK: Shading helpers
+
+    private static func linearShading(_ stops: [(Color, Double)], from: CGPoint, to: CGPoint) -> GraphicsContext.Shading {
+        let gradient = Gradient(stops: stops.map { Gradient.Stop(color: $0.0, location: CGFloat($0.1)) })
+        return .linearGradient(gradient, startPoint: from, endPoint: to)
     }
 
-    private static func barHeight(_ value: Double, maxHeight: CGFloat) -> CGFloat {
-        let normalized = clamp01(value)
-        return CGFloat(0.04 + pow(normalized, 1.25) * 0.96) * maxHeight
+    private static func radialShading(_ stops: [(Color, Double)], center: CGPoint, startRadius: Double, endRadius: Double) -> GraphicsContext.Shading {
+        let gradient = Gradient(stops: stops.map { Gradient.Stop(color: $0.0, location: CGFloat($0.1)) })
+        return .radialGradient(gradient, center: center, startRadius: CGFloat(startRadius), endRadius: CGFloat(endRadius))
     }
 
-    private static func rectPath(_ rect: CGRect) -> Path {
-        Path(roundedRect: rect, cornerRadius: min(rect.width, rect.height) / 2)
+    private static func circlePath(cx: Double, cy: Double, radius: Double) -> Path {
+        Path(ellipseIn: rect(cx - radius, cy - radius, radius * 2, radius * 2))
     }
 
-    private static func smoothPath(_ points: [CGPoint]) -> Path {
+    private static func ellipsePath(cx: Double, cy: Double, rx: Double, ry: Double) -> Path {
+        Path(ellipseIn: rect(cx - rx, cy - ry, rx * 2, ry * 2))
+    }
+
+    private static func barPath(
+        x: Double,
+        y: Double,
+        width: Double,
+        height: Double,
+        topRadius: Double,
+        bottomRadius: Double
+    ) -> Path {
+        let w = max(0, width)
+        let h = max(0, height)
+        let tr = min(max(0, topRadius), min(w / 2, h / 2))
+        let br = min(max(0, bottomRadius), min(w / 2, h / 2))
         var path = Path()
-        guard let first = points.first else { return path }
-        path.move(to: first)
-        guard points.count > 2 else {
-            for point in points.dropFirst() { path.addLine(to: point) }
-            return path
-        }
-        for index in 1..<points.count {
-            let previous = points[index - 1]
-            let current = points[index]
-            let midpoint = CGPoint(x: (previous.x + current.x) / 2, y: (previous.y + current.y) / 2)
-            path.addQuadCurve(to: midpoint, control: previous)
-        }
-        if let last = points.last {
-            path.addLine(to: last)
-        }
+        path.move(to: point(x, y + h - br))
+        path.addLine(to: point(x, y + tr))
+        path.addQuadCurve(to: point(x + tr, y), control: point(x, y))
+        path.addLine(to: point(x + w - tr, y))
+        path.addQuadCurve(to: point(x + w, y + tr), control: point(x + w, y))
+        path.addLine(to: point(x + w, y + h - br))
+        path.addQuadCurve(to: point(x + w - br, y + h), control: point(x + w, y + h))
+        path.addLine(to: point(x + br, y + h))
+        path.addQuadCurve(to: point(x, y + h - br), control: point(x, y + h))
+        path.closeSubpath()
         return path
     }
 
     // MARK: Spectrum
 
-    private static func drawSpectrum(stops: PaletteStops, state: VisualState, mirror: Bool, context: inout GraphicsContext, size: CGSize) {
-        let padding = size.width * 0.06
-        let baseline = size.height * 0.84
-        let maxHeight = size.height * 0.60
-        var bars = Path()
-        var peaks = Path()
+    private static func drawSpectrum(_ state: VisualRenderState, context: inout GraphicsContext, size: CGSize) {
+        let w = Double(size.width)
+        let h = Double(size.height)
+        let palette = state.palette
+        let beat = state.beat
+        let mirror = state.mirror
+        let padX = max(20.0, w * 0.075)
         let count = 64
+        let step = (w - padX * 2) / Double(count)
+        let barW = max(2.0, step * 0.64)
+        let baseY = h * 0.84
+        let maxH = h * 0.5
+        let x0 = padX + (step - barW) / 2
 
-        if mirror {
-            let half = 32
-            let usable = size.width - padding * 2
-            let step = usable / CGFloat(half)
-            let gap = max(1.5, step * 0.24)
-            let barW = max(1.0, step - gap)
-            for i in 0..<half {
-                let value = clamp01((state.bands[i * 2] + state.bands[i * 2 + 1]) * 0.5)
-                let peakValue = clamp01((state.peaks[i * 2] + state.peaks[i * 2 + 1]) * 0.5)
-                let height = barHeight(value, maxHeight: maxHeight)
-                let peakHeight = barHeight(peakValue, maxHeight: maxHeight)
-                let xLeft = padding + CGFloat(i) * step
-                let xRight = size.width - padding - barW - CGFloat(i) * step
-                bars.addRoundedRect(in: CGRect(x: xLeft, y: baseline - height, width: barW, height: height), cornerSize: CGSize(width: min(barW / 2, 3), height: min(barW / 2, 3)))
-                bars.addRoundedRect(in: CGRect(x: xRight, y: baseline - height, width: barW, height: height), cornerSize: CGSize(width: min(barW / 2, 3), height: min(barW / 2, 3)))
-                let capW = min(barW, 7)
-                peaks.addRoundedRect(in: CGRect(x: xLeft, y: baseline - peakHeight - 5, width: capW, height: 2), cornerSize: CGSize(width: 1, height: 1))
-                peaks.addRoundedRect(in: CGRect(x: xRight, y: baseline - peakHeight - 5, width: capW, height: 2), cornerSize: CGSize(width: 1, height: 1))
-            }
-        } else {
-            let usable = size.width - padding * 2
-            let step = usable / CGFloat(count)
-            let gap = max(1.5, step * 0.24)
-            let barW = max(1.0, step - gap)
-            for i in 0..<count {
-                let height = barHeight(state.bands[i], maxHeight: maxHeight)
-                let peakHeight = barHeight(state.peaks[i], maxHeight: maxHeight)
-                let x = padding + CGFloat(i) * step
-                bars.addRoundedRect(in: CGRect(x: x, y: baseline - height, width: barW, height: height), cornerSize: CGSize(width: min(barW / 2, 3), height: min(barW / 2, 3)))
-                peaks.addRoundedRect(in: CGRect(x: x, y: baseline - peakHeight - 5, width: min(barW, 7), height: 2), cornerSize: CGSize(width: 1, height: 1))
-            }
-        }
-
+        // Low glow pooling at the baseline.
         context.fill(
-            bars,
-            with: .linearGradient(
-                Gradient(colors: [stops.c, stops.a, stops.a.opacity(0.78)]),
-                startPoint: CGPoint(x: 0, y: baseline - maxHeight),
-                endPoint: CGPoint(x: 0, y: baseline)
+            Path(rect(0, baseY - maxH * 0.75, w, maxH + 60)),
+            with: radialShading(
+                [
+                    (VisualMath.rgba(palette.a, 0.16 + beat * 0.06), 0),
+                    (VisualMath.rgba(palette.b, 0.05), 0.55),
+                    (VisualMath.rgba(palette.b, 0), 1),
+                ],
+                center: point(w / 2, baseY),
+                startRadius: 0,
+                endRadius: w * 0.55
             )
         )
-        context.fill(peaks, with: .color(stops.c.opacity(0.85)))
 
-        var baselinePath = Path()
-        baselinePath.move(to: CGPoint(x: padding, y: baseline + 2))
-        baselinePath.addLine(to: CGPoint(x: size.width - padding, y: baseline + 2))
-        context.stroke(baselinePath, with: .color(stops.a.opacity(0.28)), lineWidth: 1)
+        let grad = linearShading(
+            [
+                (VisualMath.rgba(palette.a, 0.92), 0),
+                (VisualMath.rgba(palette.b, 0.95), 0.55),
+                (VisualMath.rgba(palette.c, 0.98), 1),
+            ],
+            from: point(0, baseY),
+            to: point(0, baseY - maxH)
+        )
+
+        var bars = Path()
+        var peaks = Path()
+        for i in 0..<count {
+            let value = state.bands[i]
+            let height = max(3, value * maxH)
+            let x = x0 + Double(i) * step
+            bars.addPath(barPath(
+                x: x,
+                y: baseY - height,
+                width: barW,
+                height: height,
+                topRadius: min(barW / 2, 5),
+                bottomRadius: 1.5
+            ))
+            let peak = max(value, state.peaks[i])
+            let peakY = baseY - 6 - peak * maxH
+            peaks.addPath(Path(rect(x, max(baseY - maxH - 4, peakY), barW, 1.6)))
+        }
+        context.fill(bars, with: grad)
+        context.fill(peaks, with: .color(VisualMath.rgba(palette.c, 0.72)))
+
+        // Reflected bars below the baseline.
+        let reflectionAlpha = mirror ? 0.28 : 0.14
+        let reflectionGrad = linearShading(
+            [
+                (VisualMath.rgba(palette.a, 0.85 * reflectionAlpha), 0),
+                (VisualMath.rgba(palette.b, 0), 1),
+            ],
+            from: point(0, baseY),
+            to: point(0, baseY + maxH * 0.6)
+        )
+        var reflection = Path()
+        for i in 0..<count {
+            let height = max(2, state.bands[i] * maxH * 0.55)
+            reflection.addPath(Path(rect(x0 + Double(i) * step, baseY, barW, height)))
+        }
+        context.fill(reflection, with: reflectionGrad)
+
+        // Hairline baseline.
+        context.fill(Path(rect(padX, baseY + 1, w - padX * 2, 1)), with: .color(VisualMath.rgba(palette.c, 0.14)))
+
+        if mirror {
+            var mirrored = Path()
+            for i in stride(from: 0, to: count, by: 2) {
+                let height = max(2, state.bands[i] * maxH * 0.85)
+                let x = x0 + Double(i) * step
+                let xm = w - x - barW
+                mirrored.addPath(barPath(
+                    x: xm,
+                    y: baseY - height,
+                    width: barW,
+                    height: height,
+                    topRadius: barW / 2,
+                    bottomRadius: 1.5
+                ))
+            }
+            context.drawLayer { layer in
+                layer.opacity = 0.22
+                layer.fill(mirrored, with: grad)
+            }
+        }
     }
 
     // MARK: Bloom
 
-    private static func drawBloom(stops: PaletteStops, state: VisualState, mirror: Bool, context: inout GraphicsContext, size: CGSize) {
-        let center = CGPoint(x: size.width / 2, y: size.height * 0.52)
-        let minSide = min(size.width, size.height)
-        let baseRadius = minSide * 0.10
-        let maxLength = minSide * 0.37
-        let spokes = 64
-        let inner = baseRadius * (0.78 + 0.12 * CGFloat(state.pulse))
-        let colors = [stops.a, stops.b, stops.c]
+    private static func drawBloom(_ state: VisualRenderState, context: inout GraphicsContext, size: CGSize) {
+        let w = Double(size.width)
+        let h = Double(size.height)
+        let palette = state.palette
+        let beat = state.beat
+        let energy = state.energy
+        let mirror = state.mirror
+        let cx = w / 2
+        let cy = h * 0.43
+        let minDim = min(w, h)
+        let inner = minDim * (0.118 + beat * 0.012)
+        let maxLen = minDim * 0.33
+        let spokes = mirror ? 96 : 72
 
-        for i in 0..<spokes {
-            let bandIndex: Int
-            if mirror && i >= spokes / 2 {
-                bandIndex = min(63, (spokes - 1 - i) * 2 % 64)
-            } else {
-                bandIndex = min(63, i * 64 / spokes)
-            }
-            let value = clamp01(state.bands[bandIndex])
-            let angle = Double(i) / Double(spokes) * 2.0 * .pi + state.time * (mirror ? 0.045 : 0.09)
-            let length = baseRadius + CGFloat(pow(value, 1.15)) * maxLength
-            let dir = CGPoint(x: CGFloat(cos(angle)), y: CGFloat(sin(angle)))
-            let start = CGPoint(x: center.x + dir.x * inner, y: center.y + dir.y * inner)
-            let end = CGPoint(x: center.x + dir.x * length, y: center.y + dir.y * length)
-            var line = Path()
-            line.move(to: start)
-            line.addLine(to: end)
-            let color = colors[i % colors.count]
-            context.stroke(
-                line,
-                with: .color(color.opacity(0.18)),
-                style: StrokeStyle(lineWidth: max(5, minSide * 0.032), lineCap: .round)
+        // Halo.
+        context.fill(
+            circlePath(cx: cx, cy: cy, radius: inner * 3.4),
+            with: radialShading(
+                [
+                    (VisualMath.rgba(palette.a, 0.18 + beat * 0.08), 0),
+                    (VisualMath.rgba(palette.b, 0.07 + energy * 0.06), 0.5),
+                    (VisualMath.rgba(palette.b, 0), 1),
+                ],
+                center: point(cx, cy),
+                startRadius: inner * 0.2,
+                endRadius: inner * 3.4
             )
+        )
+
+        for k in 0..<spokes {
+            let half = k < spokes / 2 ? k : spokes - 1 - k
+            let bandIndex = min(
+                VisualizerEngine.bandCount - 1,
+                Int(VisualMath.jsRound((Double(half) / Double(spokes / 2 - 1)) * 54.0)) + (mirror ? 2 : 0)
+            )
+            let value = state.bands[bandIndex]
+            let angle = (Double(k) / Double(spokes)) * Double.pi * 2
+                + state.rotation * (mirror ? -1 : 1) * 1.8
+            let length = 5 + value * maxLen * (0.8 + 0.55 * value) + beat * 5
+            let r0 = inner + 3
+            let r1 = inner + length
+            let cosA = cos(angle)
+            let sinA = sin(angle)
+            let colour = VisualMath.mix(
+                VisualMath.mix(palette.a, palette.b, min(1, value * 1.35)),
+                palette.c,
+                max(0, value - 0.55) * 1.4
+            )
+            var spoke = Path()
+            spoke.move(to: point(cx + cosA * r0, cy + sinA * r0))
+            spoke.addLine(to: point(cx + cosA * r1, cy + sinA * r1))
             context.stroke(
-                line,
-                with: .color(color.opacity(0.82)),
-                style: StrokeStyle(lineWidth: max(1.5, minSide * 0.011), lineCap: .round)
+                spoke,
+                with: .color(VisualMath.rgba(colour, 0.45 + value * 0.5)),
+                style: StrokeStyle(lineWidth: CGFloat(1.6 + value * 3.4), lineCap: .round)
             )
             if value > 0.5 {
-                let dotRadius = max(1.5, minSide * 0.008) * CGFloat(0.7 + value)
-                let dotRect = CGRect(x: end.x - dotRadius, y: end.y - dotRadius, width: dotRadius * 2, height: dotRadius * 2)
-                context.fill(Path(ellipseIn: dotRect), with: .color(stops.c.opacity(0.9)))
+                context.fill(
+                    circlePath(cx: cx + cosA * (r1 + 3), cy: cy + sinA * (r1 + 3), radius: 1.2 + value * 1.4),
+                    with: .color(VisualMath.rgba(palette.c, (value - 0.5) * 1.3))
+                )
             }
         }
 
-        let ringRadius = inner * 0.94
-        let ringRect = CGRect(x: center.x - ringRadius, y: center.y - ringRadius, width: ringRadius * 2, height: ringRadius * 2)
-        context.stroke(Path(ellipseIn: ringRect), with: .color(stops.c.opacity(0.32)), lineWidth: 1.2)
-
-        let coreRadius = inner * (0.5 + 0.14 * CGFloat(state.pulse))
-        let coreRect = CGRect(x: center.x - coreRadius, y: center.y - coreRadius, width: coreRadius * 2, height: coreRadius * 2)
-        context.fill(
-            Path(ellipseIn: coreRect),
-            with: .radialGradient(
-                Gradient(colors: [stops.c.opacity(0.88), stops.a.opacity(0.5), stops.a.opacity(0.0)]),
-                center: center,
-                startRadius: 0,
-                endRadius: coreRadius
-            )
+        // Inner tuner ring and centre dial.
+        context.stroke(
+            circlePath(cx: cx, cy: cy, radius: inner),
+            with: .color(VisualMath.rgba(palette.c, 0.34)),
+            lineWidth: 1.2
         )
+        context.stroke(
+            circlePath(cx: cx, cy: cy, radius: inner * 0.72),
+            with: .color(VisualMath.rgba(palette.a, 0.3)),
+            lineWidth: 1
+        )
+        context.fill(
+            circlePath(cx: cx, cy: cy, radius: 2.2 + beat * 1.8),
+            with: .color(VisualMath.rgba(palette.a, 0.85))
+        )
+
+        // Orbiting lantern bead.
+        let orbAngle = state.rotation * 3.4 * state.motion
+        let orbRadius = inner * 1.22
+        context.fill(
+            circlePath(cx: cx + cos(orbAngle) * orbRadius, cy: cy + sin(orbAngle) * orbRadius, radius: 2.4),
+            with: .color(VisualMath.rgba(palette.c, 0.9))
+        )
+        if mirror {
+            context.fill(
+                circlePath(cx: cx - cos(orbAngle) * orbRadius, cy: cy - sin(orbAngle) * orbRadius, radius: 1.8),
+                with: .color(VisualMath.rgba(palette.a, 0.65))
+            )
+        }
     }
 
     // MARK: Ribbon
 
-    private static func drawRibbon(stops: PaletteStops, state: VisualState, mirror: Bool, context: inout GraphicsContext, size: CGSize) {
-        let midY = size.height * 0.52
-        let amplitude = size.height * (0.24 + 0.05 * CGFloat(state.pulse))
-        let count = state.waveform.count
-        guard count > 1 else { return }
+    private static func drawRibbon(_ state: VisualRenderState, context: inout GraphicsContext, size: CGSize) {
+        let w = Double(size.width)
+        let h = Double(size.height)
+        let palette = state.palette
+        let beat = state.beat
+        let cy = h * 0.47
+        let maxAmp = h * (state.live ? 0.2 : 0.12) * (1 + beat * 0.16)
+        let xStart = 14.0
+        let xEnd = w - 14
 
-        var mainPoints: [CGPoint] = []
-        mainPoints.reserveCapacity(count)
-        var ghostPoints: [CGPoint] = []
-        ghostPoints.reserveCapacity(count)
+        let glow = radialShading(
+            [
+                (VisualMath.rgba(palette.b, 0.1 + beat * 0.04), 0),
+                (VisualMath.rgba(palette.b, 0), 1),
+            ],
+            center: point(w / 2, cy),
+            startRadius: 0,
+            endRadius: w * 0.48
+        )
 
-        for i in 0..<count {
-            let u = CGFloat(i) / CGFloat(count - 1)
-            let x = size.width * u
-            let value = CGFloat(max(-1.0, min(1.0, state.waveform[i])))
-            mainPoints.append(CGPoint(x: x, y: midY - value * amplitude))
-            let ghost = state.waveform[(i + 24) % count]
-            let ghostValue = CGFloat(max(-1.0, min(1.0, ghost * 0.55)))
-            ghostPoints.append(CGPoint(x: x, y: midY - ghostValue * amplitude))
+        func wavePath(amplitude: Double, phase: Double, mirrorScale: Double) -> Path {
+            var path = Path()
+            let count = 80
+            for i in 0...count {
+                let u = Double(i) / Double(count)
+                let source = (u + phase).truncatingRemainder(dividingBy: 1.0)
+                let index = max(0, min(VisualizerEngine.waveCount - 1, Int(VisualMath.jsRound(source * Double(VisualizerEngine.waveCount - 1)))))
+                let envelope = 0.55 + 0.45 * sin(u * Double.pi)
+                let y = cy + state.waveform[index] * amplitude * envelope * mirrorScale
+                let x = xStart + u * (xEnd - xStart)
+                if i == 0 {
+                    path.move(to: point(x, y))
+                } else {
+                    let prevU = (Double(i) - 0.5) / Double(count)
+                    let midSource = (prevU + phase).truncatingRemainder(dividingBy: 1.0)
+                    let midIndex = max(0, min(VisualizerEngine.waveCount - 1, Int(VisualMath.jsRound(midSource * Double(VisualizerEngine.waveCount - 1)))))
+                    let midY = cy + state.waveform[midIndex] * amplitude * (0.55 + 0.45 * sin(prevU * Double.pi)) * mirrorScale
+                    let midX = xStart + prevU * (xEnd - xStart)
+                    path.addQuadCurve(to: point(x, y), control: point(midX, midY))
+                }
+            }
+            return path
         }
 
-        let ghostPath = smoothPath(ghostPoints)
-        context.stroke(
-            ghostPath,
-            with: .color(stops.c.opacity(0.22)),
-            style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round)
-        )
-
-        let mainPath = smoothPath(mainPoints)
-        context.stroke(
-            mainPath,
-            with: .color(stops.b.opacity(0.16)),
-            style: StrokeStyle(lineWidth: 14, lineCap: .round, lineJoin: .round)
-        )
-        context.stroke(
-            mainPath,
-            with: .color(stops.a.opacity(0.92)),
-            style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round)
-        )
-
-        if mirror {
-            let mirroredPoints = mainPoints.map { CGPoint(x: $0.x, y: midY + (midY - $0.y)) }
-            let mirroredPath = smoothPath(mirroredPoints)
-            context.stroke(
-                mirroredPath,
-                with: .color(stops.b.opacity(0.16)),
-                style: StrokeStyle(lineWidth: 14, lineCap: .round, lineJoin: .round)
+        func strokeWave(_ ctx: inout GraphicsContext, amplitude: Double, phase: Double, mirrorScale: Double, width: Double, alpha: Double, shift: Int) {
+            let colour: RGBColor
+            switch shift {
+            case 1: colour = palette.c
+            case -1: colour = palette.a
+            default: colour = palette.b
+            }
+            let path = wavePath(amplitude: amplitude, phase: phase, mirrorScale: mirrorScale)
+            ctx.stroke(
+                path,
+                with: .color(VisualMath.rgba(colour, alpha)),
+                style: StrokeStyle(lineWidth: CGFloat(width), lineCap: .round, lineJoin: .round)
             )
-            context.stroke(
-                mirroredPath,
-                with: .color(stops.b.opacity(0.9)),
-                style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round)
-            )
-            var axis = Path()
-            axis.move(to: CGPoint(x: size.width * 0.08, y: midY))
-            axis.addLine(to: CGPoint(x: size.width * 0.92, y: midY))
-            context.stroke(axis, with: .color(stops.c.opacity(0.2)), lineWidth: 1)
         }
+
+        // Background glow and additive glow passes (wide low-alpha strokes).
+        context.drawLayer { layer in
+            layer.fill(Path(rect(0, 0, w, h)), with: glow)
+            layer.blendMode = .plusLighter
+            let path1 = wavePath(amplitude: maxAmp, phase: 0, mirrorScale: 1)
+            layer.stroke(
+                path1,
+                with: .color(VisualMath.rgba(palette.b, 0.06)),
+                style: StrokeStyle(lineWidth: 9, lineCap: .round, lineJoin: .round)
+            )
+            let path2 = wavePath(amplitude: maxAmp * 0.82, phase: 0.08, mirrorScale: -1)
+            layer.stroke(
+                path2,
+                with: .color(VisualMath.rgba(palette.c, 0.05)),
+                style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round)
+            )
+        }
+        strokeWave(&context, amplitude: maxAmp * 0.72, phase: 0.16, mirrorScale: 1, width: 1.3, alpha: 0.45, shift: -1)
+        strokeWave(&context, amplitude: maxAmp * 0.88, phase: 0.07, mirrorScale: state.mirror ? -1 : 1, width: 1.6, alpha: 0.55, shift: 1)
+        strokeWave(&context, amplitude: maxAmp, phase: 0, mirrorScale: 1, width: 2.6, alpha: 0.96, shift: 0)
+
+        // Fine axis ticks.
+        var ticks = Path()
+        var x = xStart
+        while x < xEnd {
+            ticks.addPath(Path(rect(x, cy - 0.5, 1, 1)))
+            x += 28
+        }
+        context.fill(ticks, with: .color(VisualMath.rgba(palette.c, 0.11)))
+        context.fill(Path(rect(xStart, cy, xEnd - xStart, 1)), with: .color(VisualMath.rgba(palette.c, 0.14)))
     }
 
     // MARK: Drift
 
-    private static func drawDrift(stops: PaletteStops, state: VisualState, mirror: Bool, context: inout GraphicsContext, size: CGSize) {
-        let scale = min(size.width, size.height) / 300.0
+    private static func drawDrift(_ state: VisualRenderState, context: inout GraphicsContext, size: CGSize) {
+        let w = Double(size.width)
+        let h = Double(size.height)
+        let palette = state.palette
+        let beat = state.beat
+        let bands = state.bands
         let particles = state.particles
-        let count = particles.count
-        guard count > 0 else { return }
+        let rawCount = (w * h) / 7200.0
+        let maxParticles = Int(min(84.0, max(34.0, VisualMath.jsRound(rawCount))))
+        let activeCount = min(maxParticles, particles.count)
 
-        // Quiet constellation links between nearby particles.
-        var links = Path()
-        for i in 0..<count {
+        // Baseline spectrum as a low "waterline" glow.
+        let baseY = h * 0.88
+        let bandWidth = w / Double(VisualizerEngine.bandCount)
+        for i in 0..<VisualizerEngine.bandCount {
+            let value = bands[i]
+            let bandHeight = value * h * 0.16
+            context.fill(
+                Path(rect(Double(i) * bandWidth, baseY - bandHeight, bandWidth + 1, bandHeight)),
+                with: .color(VisualMath.rgba(VisualMath.mix(palette.b, palette.c, value), 0.07 + value * 0.08))
+            )
+        }
+        let waterGlow = linearShading(
+            [
+                (VisualMath.rgba(palette.a, 0), 0),
+                (VisualMath.rgba(palette.a, 0.1 + beat * 0.05), 0.7),
+                (VisualMath.rgba(palette.a, 0), 1),
+            ],
+            from: point(0, baseY - 40),
+            to: point(0, baseY + 20)
+        )
+        context.fill(Path(rect(0, baseY - 40, w, 70)), with: waterGlow)
+
+        // Beat ring rising from the lower centre.
+        if beat > 0.02 {
+            let ringRadius = min(w, h) * (0.16 + (1 - beat) * 0.24)
+            context.stroke(
+                ellipsePath(cx: w / 2, cy: baseY - 4, rx: ringRadius, ry: ringRadius * 0.28),
+                with: .color(VisualMath.rgba(palette.c, beat * 0.25)),
+                lineWidth: 1.2
+            )
+        }
+
+        guard activeCount > 0 else {
+            drawDriftMirror(state, context: &context, size: size)
+            return
+        }
+
+        // Constellation lines.
+        for i in 0..<activeCount {
             let a = particles[i]
-            for offset in [7, 13, 21] {
-                let j = (i + offset) % count
+            for j in (i + 1)..<activeCount {
                 let b = particles[j]
                 let dx = a.x - b.x
                 let dy = a.y - b.y
-                let distance = (dx * dx + dy * dy).squareRoot()
-                if distance < 0.17 {
-                    let p1 = CGPoint(x: CGFloat(a.x) * size.width, y: CGFloat(a.y) * size.height)
-                    let p2 = CGPoint(x: CGFloat(b.x) * size.width, y: CGFloat(b.y) * size.height)
-                    links.move(to: p1)
-                    links.addLine(to: p2)
-                    if mirror {
-                        links.move(to: CGPoint(x: size.width - p1.x, y: p1.y))
-                        links.addLine(to: CGPoint(x: size.width - p2.x, y: p2.y))
-                    }
+                let d2 = dx * dx + dy * dy
+                if d2 < 5600 {
+                    let alpha = (1 - d2 / 5600) * 0.16
+                    var line = Path()
+                    line.move(to: point(a.x, a.y))
+                    line.addLine(to: point(b.x, b.y))
+                    context.stroke(line, with: .color(VisualMath.rgba(palette.b, alpha)), lineWidth: 0.8)
                 }
             }
         }
-        context.stroke(links, with: .color(stops.b.opacity(0.16)), lineWidth: 0.8)
 
-        for particle in particles {
-            let x = CGFloat(particle.x) * size.width
-            let y = CGFloat(particle.y) * size.height
-            let bandIndex = min(63, max(0, Int(particle.band * 63.0)))
-            let energy = clamp01(state.bands[bandIndex])
-            let life = clamp01(particle.life)
-            let color: Color
-            if particle.band < 0.34 {
-                color = stops.a
-            } else if particle.band < 0.67 {
-                color = stops.b
-            } else {
-                color = stops.c
-            }
-            let radius = max(0.8, CGFloat(particle.size) * (1.0 + CGFloat(energy) * 0.9) * CGFloat(scale))
-            let alpha = 0.22 + 0.68 * life
-
-            var tail = Path()
-            tail.move(to: CGPoint(x: x, y: y))
-            tail.addLine(to: CGPoint(x: x - CGFloat(particle.vx) * size.width * 1.1, y: y - CGFloat(particle.vy) * size.height * 1.7))
-            context.stroke(tail, with: .color(color.opacity(alpha * 0.3)), style: StrokeStyle(lineWidth: max(0.8, radius * 0.6), lineCap: .round))
-
-            let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
-            context.fill(Path(ellipseIn: rect), with: .color(color.opacity(alpha)))
-
-            if mirror {
-                let mx = size.width - x
-                let mirroredRect = CGRect(x: mx - radius, y: y - radius, width: radius * 2, height: radius * 2)
-                context.fill(Path(ellipseIn: mirroredRect), with: .color(color.opacity(alpha * 0.72)))
-            }
+        // Particle dots tinted by the local band.
+        for i in 0..<activeCount {
+            let particle = particles[i]
+            let u = VisualMath.clamp01(particle.x / w)
+            let bandIndex = min(VisualizerEngine.bandCount - 1, max(0, Int(floor(u * Double(VisualizerEngine.bandCount - 1)))))
+            let band = bands[bandIndex]
+            let colour = VisualMath.mix(palette.a, palette.c, min(1, band * 1.2 + Double(i % 3) * 0.08))
+            let radius = particle.size * (0.75 + band * 1.7)
+            context.fill(
+                circlePath(cx: particle.x, cy: particle.y, radius: radius),
+                with: .color(VisualMath.rgba(colour, particle.alpha * (0.55 + band * 0.7)))
+            )
         }
+
+        drawDriftMirror(state, context: &context, size: size)
+    }
+
+    private static func drawDriftMirror(_ state: VisualRenderState, context: inout GraphicsContext, size: CGSize) {
+        guard state.mirror else { return }
+        let w = Double(size.width)
+        let h = Double(size.height)
+        let palette = state.palette
+        let shade = linearShading(
+            [
+                (VisualMath.rgba(palette.a, 0), 0),
+                (VisualMath.rgba(palette.c, 0.06), 0.5),
+                (VisualMath.rgba(palette.a, 0), 1),
+            ],
+            from: point(w, 0),
+            to: point(0, 0)
+        )
+        context.fill(Path(rect(0, h * 0.2, w, h * 0.6)), with: shade)
     }
 
     // MARK: Horizon
 
-    private static func drawHorizon(stops: PaletteStops, state: VisualState, mirror: Bool, context: inout GraphicsContext, size: CGSize) {
-        let center = CGPoint(x: size.width / 2, y: size.height * 0.37)
-        let pulse = CGFloat(state.pulse)
-        let sunRadius = min(size.width, size.height) * (0.105 + 0.012 * pulse)
-        let halo = sunRadius * 2.1
-        let haloRect = CGRect(x: center.x - halo, y: center.y - halo, width: halo * 2, height: halo * 2)
-        context.fill(
-            Path(ellipseIn: haloRect),
-            with: .radialGradient(
-                Gradient(colors: [stops.a.opacity(0.42), stops.b.opacity(0.16), Color.clear]),
-                center: center,
-                startRadius: 0,
-                endRadius: halo
-            )
+    private static func drawHorizon(_ state: VisualRenderState, context: inout GraphicsContext, size: CGSize) {
+        let w = Double(size.width)
+        let h = Double(size.height)
+        let palette = state.palette
+        let beat = state.beat
+        let mirror = state.mirror
+        let horizon = h * 0.56
+        let sunX = w * 0.5
+        let sunY = h * 0.33
+        let sunR = min(w, h) * (0.105 + beat * 0.012)
+
+        let haloShading = radialShading(
+            [
+                (VisualMath.rgba(palette.a, 0.34 + beat * 0.1), 0),
+                (VisualMath.rgba(palette.b, 0.12), 0.45),
+                (VisualMath.rgba(palette.b, 0), 1),
+            ],
+            center: point(sunX, sunY),
+            startRadius: sunR * 0.2,
+            endRadius: sunR * 3.2
         )
-        let sunRect = CGRect(x: center.x - sunRadius, y: center.y - sunRadius, width: sunRadius * 2, height: sunRadius * 2)
-        context.fill(
-            Path(ellipseIn: sunRect),
-            with: .linearGradient(
-                Gradient(colors: [stops.c, stops.a.opacity(0.92), stops.b.opacity(0.7)]),
-                startPoint: CGPoint(x: center.x, y: center.y - sunRadius),
-                endPoint: CGPoint(x: center.x, y: center.y + sunRadius)
-            )
+        let sunShading = linearShading(
+            [
+                (VisualMath.rgba(palette.c, 0.95), 0),
+                (VisualMath.rgba(palette.a, 0.95), 0.5),
+                (VisualMath.rgba(palette.b, 0.9), 1),
+            ],
+            from: point(sunX, sunY - sunR),
+            to: point(sunX, sunY + sunR)
         )
 
-        let layers = 4
-        let samples = 28
-        for pass in 0..<(mirror ? 2 : 1) {
-            let inverted = pass == 1
-            for layer in 0..<layers {
-                let baseY = size.height * (0.56 + CGFloat(layer) * 0.085)
-                let amplitude = size.height * (0.055 + 0.028 * CGFloat(layer))
-                var ridge = Path()
-                var linePath = Path()
-                var points: [CGPoint] = []
-                for sample in 0...samples {
-                    let u = Double(sample) / Double(samples)
-                    let bandIndex = min(63, (sample * 64 / samples + layer * 7) % 64)
-                    let energy = clamp01(state.bands[bandIndex])
-                    let swell = sin(u * .pi * 2.0 + state.time * (0.55 + Double(layer) * 0.18) + Double(layer) * 1.7)
-                    let shape = (energy * 0.82 + 0.12) * (0.72 + 0.28 * swell)
-                    let yNormal = baseY - CGFloat(shape) * amplitude
-                    let y = inverted ? size.height - yNormal : yNormal
-                    points.append(CGPoint(x: size.width * CGFloat(u), y: y))
-                }
-                guard let first = points.first else { continue }
-                ridge.move(to: CGPoint(x: 0, y: inverted ? 0 : size.height))
-                ridge.addLine(to: first)
-                for point in points.dropFirst() { ridge.addLine(to: point) }
-                ridge.addLine(to: CGPoint(x: size.width, y: inverted ? 0 : size.height))
-                ridge.closeSubpath()
-
-                let layerColor: Color
-                switch layer {
-                case 0: layerColor = stops.b.opacity(0.30)
-                case 1: layerColor = stops.a.opacity(0.38)
-                case 2: layerColor = stops.b.opacity(0.48)
-                default: layerColor = Color(hex: 0x0A1D27).opacity(0.96)
-                }
-                context.fill(
-                    ridge,
-                    with: .linearGradient(
-                        Gradient(colors: [layerColor, Color.abyss.opacity(layer == layers - 1 ? 0.96 : 0.72)]),
-                        startPoint: CGPoint(x: 0, y: inverted ? 0 : size.height * 0.5),
-                        endPoint: CGPoint(x: 0, y: inverted ? size.height : size.height)
-                    )
-                )
-                linePath.move(to: first)
-                for point in points.dropFirst() { linePath.addLine(to: point) }
-                context.stroke(
-                    linePath,
-                    with: .color((layer == layers - 1 ? stops.c : stops.a).opacity(layer == layers - 1 ? 0.5 : 0.25)),
-                    style: StrokeStyle(lineWidth: layer == layers - 1 ? 1.4 : 0.9, lineCap: .round, lineJoin: .round)
-                )
+        // Sun halo, disc and the horizon cut lines. destinationOut carves
+        // transparent stripes just like the Canvas2D renderer.
+        context.drawLayer { layer in
+            layer.fill(circlePath(cx: sunX, cy: sunY, radius: sunR * 3.2), with: haloShading)
+            layer.fill(circlePath(cx: sunX, cy: sunY, radius: sunR), with: sunShading)
+            layer.blendMode = .destinationOut
+            for i in 0..<4 {
+                let gy = sunY + sunR * 0.25 + Double(i) * sunR * 0.2 + sin(state.t * 0.6 + Double(i)) * 1.5
+                let cutHeight = max(1.2, sunR * 0.045 + Double(i) * 0.5)
+                layer.fill(Path(rect(sunX - sunR * 1.2, gy, sunR * 2.4, cutHeight)), with: .color(.black))
             }
+        }
+
+        // Four spectral ridges from far to near.
+        let layers = 4
+        let step = max(3.0, floor(w / 110.0))
+        let ink = RGBColor(hex: 0x06141B)
+        for layer in 0..<layers {
+            let baseY = horizon + Double(layer) * h * 0.075
+            let amp = h * (0.055 + Double(layer) * 0.032)
+            var fillPath = Path()
+            var linePath = Path()
+            var first = true
+            fillPath.move(to: point(0, h))
+            var x = 0.0
+            while x <= w + 0.0001 {
+                let u = x / w
+                let bandIndex = min(VisualizerEngine.bandCount - 1, Int(floor(u * Double(VisualizerEngine.bandCount - 1))))
+                let mirrorIndex = min(VisualizerEngine.bandCount - 1, Int(floor((1 - u) * Double(VisualizerEngine.bandCount - 1))))
+                let forward = state.bands[bandIndex]
+                let mirrored = state.bands[mirrorIndex]
+                let shaped = (forward * 0.7 + mirrored * 0.3) * (1 + Double(layer) * 0.1)
+                let slow = 0.1 * sin(u * 8 + state.t * 0.35 + Double(layer) * 1.7)
+                    + 0.05 * sin(u * 21 - state.t * 0.25 + Double(layer))
+                let y = baseY - amp * (shaped * 0.85 + slow) - (state.live ? 0 : amp * 0.15)
+                fillPath.addLine(to: point(x, y))
+                if first {
+                    linePath.move(to: point(x, y))
+                    first = false
+                } else {
+                    linePath.addLine(to: point(x, y))
+                }
+                x += step
+            }
+            fillPath.addLine(to: point(w, h))
+            fillPath.closeSubpath()
+
+            let stops: [(Color, Double)]
+            if layer == 0 {
+                stops = [
+                    (VisualMath.rgba(palette.c, 0.62), 0),
+                    (VisualMath.rgba(palette.b, 0.3), 0.5),
+                    (VisualMath.rgba(palette.b, 0.02), 1),
+                ]
+            } else if layer == 1 {
+                stops = [
+                    (VisualMath.rgba(palette.b, 0.58), 0),
+                    (VisualMath.rgba(palette.b, 0.24), 0.6),
+                    (VisualMath.rgba(ink, 0), 1),
+                ]
+            } else {
+                stops = [
+                    (VisualMath.rgba(VisualMath.mix(palette.b, palette.a, Double(layer) * 0.12), 0.52 - Double(layer) * 0.08), 0),
+                    (VisualMath.rgba(palette.a, 0.02), 1),
+                ]
+            }
+            context.fill(
+                fillPath,
+                with: linearShading(stops, from: point(0, baseY - amp), to: point(0, h))
+            )
+            context.stroke(
+                linePath,
+                with: .color(VisualMath.rgba(palette.c, layer == 0 ? 0.42 : 0.18)),
+                style: StrokeStyle(lineWidth: CGFloat(layer == 0 ? 1.3 : 0.9), lineCap: .round, lineJoin: .round)
+            )
+        }
+
+        // Water reflection shimmer below the horizon.
+        let shimmer = VisualMath.rgba(palette.c, 0.06 + beat * 0.03)
+        for i in 0..<7 {
+            let y = horizon + 18 + Double(i) * (h * 0.045)
+            let width = w * (0.12 + 0.05 * sin(state.t * 0.8 + Double(i) * 1.9)) * (1 + Double(i) * 0.16)
+            context.fill(Path(rect(sunX - width / 2, y, width, 1.2)), with: .color(shimmer))
+        }
+
+        if mirror {
+            // Reflection of the sun as a soft arc in the lower half.
+            let center = point(sunX, h * 0.86)
+            let radius = min(w, h) * 0.18
+            let startAngle = Double.pi * 1.12
+            let endAngle = Double.pi * 1.88
+            var arc = Path()
+            let segments = 32
+            for stepIndex in 0...segments {
+                let angle = startAngle + (endAngle - startAngle) * Double(stepIndex) / Double(segments)
+                let pt = point(Double(center.x) + cos(angle) * radius, Double(center.y) + sin(angle) * radius)
+                if stepIndex == 0 { arc.move(to: pt) } else { arc.addLine(to: pt) }
+            }
+            context.stroke(
+                arc,
+                with: .color(VisualMath.rgba(palette.a, 0.24)),
+                style: StrokeStyle(lineWidth: 1.4, lineCap: .round)
+            )
         }
     }
 }

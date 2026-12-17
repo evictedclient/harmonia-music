@@ -1,5 +1,6 @@
 //! Backend REST client, token lifecycle and synchronisation WebSocket loop.
 
+use crate::audio;
 use crate::config;
 use crate::error::BridgeError;
 use crate::state::{now_ms, HostState};
@@ -110,6 +111,7 @@ pub fn clear_auth(state: &HostState, app: &AppHandle, error: Option<String>) {
         ws.connected = false;
         ws.revision = 0;
     }
+    audio::clear_requests(state, app);
     state.devices.lock().expect("devices lock poisoned").clear();
     state.emit(app, "devices://changed", Vec::<DeviceSummary>::new());
     state.emit(
@@ -195,9 +197,16 @@ pub async fn refresh_session(
 
     if matches!(
         status,
-        StatusCode::UNAUTHORIZED | StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::GONE
+        StatusCode::UNAUTHORIZED
+            | StatusCode::BAD_REQUEST
+            | StatusCode::FORBIDDEN
+            | StatusCode::GONE
     ) {
-        clear_auth(state, app, Some("Your session has expired. Sign in again.".into()));
+        clear_auth(
+            state,
+            app,
+            Some("Your session has expired. Sign in again.".into()),
+        );
         return Err(BridgeError::new(
             "unauthorized",
             "Your session has expired. Sign in again.",
@@ -259,7 +268,11 @@ async fn send_authorized(
             continue;
         }
         if response.status() == StatusCode::UNAUTHORIZED {
-            clear_auth(state, app, Some("Your session has expired. Sign in again.".into()));
+            clear_auth(
+                state,
+                app,
+                Some("Your session has expired. Sign in again.".into()),
+            );
             return Err(BridgeError::new(
                 "unauthorized",
                 "Your session has expired. Sign in again.",
@@ -284,8 +297,12 @@ pub async fn api_json<T: DeserializeOwned>(
     if !status.is_success() {
         return Err(parse_error_body(status.as_u16(), &text));
     }
-    serde_json::from_str::<T>(&text)
-        .map_err(|e| BridgeError::new("invalid_response", format!("Unexpected backend response: {e}")))
+    serde_json::from_str::<T>(&text).map_err(|e| {
+        BridgeError::new(
+            "invalid_response",
+            format!("Unexpected backend response: {e}"),
+        )
+    })
 }
 
 pub async fn api_empty(
@@ -510,14 +527,26 @@ async fn ws_loop(app: AppHandle, state: Arc<HostState>, generation: u64) {
                 return;
             }
         }
-        if state.auth.lock().expect("auth lock poisoned").token.is_none() {
+        if state
+            .auth
+            .lock()
+            .expect("auth lock poisoned")
+            .token
+            .is_none()
+        {
             return;
         }
 
         let token = match ensure_access_token(&state, &app).await {
             Ok(token) => token,
             Err(err) => {
-                if state.auth.lock().expect("auth lock poisoned").token.is_none() {
+                if state
+                    .auth
+                    .lock()
+                    .expect("auth lock poisoned")
+                    .token
+                    .is_none()
+                {
                     return;
                 }
                 state.emit(
@@ -547,9 +576,10 @@ async fn ws_loop(app: AppHandle, state: Arc<HostState>, generation: u64) {
             }
             Err(_) => return,
         }
-        request
-            .headers_mut()
-            .insert("user-agent", HeaderValue::from_static("Harmonia-Desktop/0.1.0"));
+        request.headers_mut().insert(
+            "user-agent",
+            HeaderValue::from_static(concat!("Harmonia-Desktop/", env!("CARGO_PKG_VERSION"))),
+        );
 
         let connect_result = tokio::time::timeout(
             Duration::from_secs(10),
@@ -562,6 +592,53 @@ async fn ws_loop(app: AppHandle, state: Arc<HostState>, generation: u64) {
                 tracing::debug!(error = %err, "sync WebSocket connect failed");
                 if state.ws.lock().expect("ws lock poisoned").generation != generation {
                     return;
+                }
+                let unauthorized = matches!(
+                    &err,
+                    tokio_tungstenite::tungstenite::Error::Http(response)
+                        if response.status().as_u16() == 401
+                );
+                if unauthorized {
+                    // The access token looked unexpired locally but the server
+                    // rejected it (for example after this PC was removed from
+                    // another device). Force a refresh; a revoked session is
+                    // cleared by `refresh_session` instead of retrying forever.
+                    match refresh_session(&state, &app, true).await {
+                        Ok(_) => {
+                            state.emit(
+                                &app,
+                                "sync://status",
+                                json!({ "online": false, "message": "Reconnecting to the sync service." }),
+                            );
+                            tokio::time::sleep(Duration::from_secs(backoff)).await;
+                            backoff = (backoff * 2).min(30);
+                            continue;
+                        }
+                        Err(err) => {
+                            if state
+                                .auth
+                                .lock()
+                                .expect("auth lock poisoned")
+                                .token
+                                .is_none()
+                            {
+                                state.toast(
+                                    &app,
+                                    "warn",
+                                    "This PC was disconnected. Sign in again to reconnect.",
+                                );
+                                return;
+                            }
+                            state.emit(
+                                &app,
+                                "sync://status",
+                                json!({ "online": false, "message": err.message }),
+                            );
+                            tokio::time::sleep(Duration::from_secs(backoff)).await;
+                            backoff = (backoff * 2).min(30);
+                            continue;
+                        }
+                    }
                 }
                 state.emit(
                     &app,
@@ -676,6 +753,7 @@ async fn ws_loop(app: AppHandle, state: Arc<HostState>, generation: u64) {
         if !still_current {
             return;
         }
+        audio::set_remote_active(&state, &app, false);
         state.emit(
             &app,
             "sync://status",
@@ -740,6 +818,7 @@ async fn handle_server_message(app: &AppHandle, state: &Arc<HostState>, message:
             state.ws.lock().expect("ws lock poisoned").revision = playback_revision;
             if let Some(snapshot) = playback {
                 state.update_playback_remote(app, *snapshot, playback_revision);
+                audio::reconcile_remote_capture(state, app);
             }
             let (local_settings, local_updated_at) = {
                 let config = state.config.lock().expect("config lock poisoned");
@@ -759,9 +838,12 @@ async fn handle_server_message(app: &AppHandle, state: &Arc<HostState>, message:
             let revision = snapshot.revision;
             state.ws.lock().expect("ws lock poisoned").revision = revision;
             state.update_playback_remote(app, snapshot, revision);
+            audio::reconcile_remote_capture(state, app);
         }
         ServerMessage::PlaybackCommand {
-            command_id, command, ..
+            command_id,
+            command,
+            ..
         } => {
             let result = state.execute_local_command(&command).await;
             let (ok, error) = match result {
@@ -792,6 +874,26 @@ async fn handle_server_message(app: &AppHandle, state: &Arc<HostState>, message:
             state.set_settings_local(app, settings, updated_at);
         }
         ServerMessage::DevicesChanged { devices } => {
+            let local_id = state.local_device_id();
+            let signed_in = state
+                .auth
+                .lock()
+                .expect("auth lock poisoned")
+                .token
+                .is_some();
+            let removed_self = signed_in
+                && local_id
+                    .as_deref()
+                    .is_some_and(|id| !devices.iter().any(|device| device.id == id));
+            if removed_self {
+                clear_auth(
+                    state,
+                    app,
+                    Some("This PC was disconnected. Sign in again to reconnect.".into()),
+                );
+                state.toast(app, "warn", "This PC was disconnected.");
+                return;
+            }
             *state.devices.lock().expect("devices lock poisoned") = devices.clone();
             state.emit(app, "devices://changed", devices);
         }
@@ -811,6 +913,13 @@ async fn handle_server_message(app: &AppHandle, state: &Arc<HostState>, message:
                 list.clone()
             };
             state.emit(app, "devices://changed", devices);
+        }
+        ServerMessage::VisualizerWatchState { active } => {
+            audio::set_remote_active(state, app, active);
+        }
+        ServerMessage::VisualizerFrame { .. } => {
+            // Other devices' visualiser frames are for phones watching this
+            // PC; the desktop stage uses its own local audio capture.
         }
         ServerMessage::HistoryStored { .. } => {
             state.emit(app, "history://changed", json!({}));

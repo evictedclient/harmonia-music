@@ -1,8 +1,12 @@
 //! Visualiser capture controller. WASAPI loopback runs on its own thread in
-//! `harmonia-audio`; frames are emitted to the UI only while requested.
+//! `harmonia-audio`; frames are emitted to the UI and, when an iPhone is
+//! watching, relayed to the backend WebSocket while capture is requested.
 
 use crate::state::{AudioStatus, HostState};
 use harmonia_audio::{start_loopback, AnalyzerConfig, AudioError, SpectrumFrame};
+use harmonia_protocol::{
+    ClientMessage, VisualizerFrame, VISUALIZER_BAND_COUNT, VISUALIZER_WAVE_COUNT,
+};
 use std::sync::Arc;
 use tauri::AppHandle;
 
@@ -24,25 +28,84 @@ fn user_message(err: &AudioError) -> String {
     }
 }
 
-pub fn set_active(state: &Arc<HostState>, app: &AppHandle, active: bool) -> AudioStatus {
-    if !active {
-        let (handle, status) = {
-            let mut audio = state.audio.lock().expect("audio lock poisoned");
-            audio.generation = audio.generation.wrapping_add(1);
-            let handle = audio.handle.take();
-            audio.status = AudioStatus {
-                active: false,
-                capturing: false,
-                backend: "none".into(),
-                message: None,
-            };
-            (handle, audio.status.clone())
+fn round3(value: f32) -> f32 {
+    if value.is_finite() {
+        (value * 1000.0).round() / 1000.0
+    } else {
+        0.0
+    }
+}
+
+fn clamp_level(value: f32) -> f32 {
+    if value.is_finite() {
+        round3(value.clamp(0.0, 1.0))
+    } else {
+        0.0
+    }
+}
+
+/// Convert an analyser frame into the smaller, rounded wire frame that is
+/// relayed to other devices. The desktop UI keeps using the full-precision
+/// frame directly.
+fn wire_frame(frame: &SpectrumFrame) -> VisualizerFrame {
+    let mut bands: Vec<f32> = frame
+        .bands
+        .iter()
+        .take(VISUALIZER_BAND_COUNT)
+        .map(|value| clamp_level(*value))
+        .collect();
+    bands.resize(VISUALIZER_BAND_COUNT, 0.0);
+    let mut waveform: Vec<f32> = frame
+        .waveform
+        .iter()
+        .take(VISUALIZER_WAVE_COUNT)
+        .map(|value| {
+            if value.is_finite() {
+                round3(value.clamp(-1.0, 1.0))
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    waveform.resize(VISUALIZER_WAVE_COUNT, 0.0);
+    VisualizerFrame {
+        bands,
+        waveform,
+        rms: clamp_level(frame.rms),
+        peak: clamp_level(frame.peak),
+        energy: clamp_level(frame.energy),
+        beat: frame.beat,
+        sample_rate: frame.sample_rate,
+    }
+}
+
+fn stop_capture(state: &HostState, app: &AppHandle) -> AudioStatus {
+    let (handle, status) = {
+        let mut audio = state.audio.lock().expect("audio lock poisoned");
+        audio.generation = audio.generation.wrapping_add(1);
+        let handle = audio.handle.take();
+        audio.status = AudioStatus {
+            active: false,
+            capturing: false,
+            backend: "none".into(),
+            message: None,
         };
-        // Drop/join outside the lock: the capture callback briefly locks the
-        // same mutex to check its generation.
-        drop(handle);
-        state.emit(app, "audio://status", status.clone());
-        return status;
+        (handle, audio.status.clone())
+    };
+    // Drop/join outside the lock: the capture callback briefly locks the
+    // same mutex to check its generation.
+    drop(handle);
+    state.emit(app, "audio://status", status.clone());
+    status
+}
+
+fn apply_requested(state: &Arc<HostState>, app: &AppHandle) -> AudioStatus {
+    let desired = {
+        let audio = state.audio.lock().expect("audio lock poisoned");
+        audio.local_requested || audio.remote_requested
+    };
+    if !desired {
+        return stop_capture(state, app);
     }
 
     let already_running = {
@@ -50,7 +113,12 @@ pub fn set_active(state: &Arc<HostState>, app: &AppHandle, active: bool) -> Audi
         audio.handle.is_some()
     };
     if already_running {
-        return state.audio.lock().expect("audio lock poisoned").status.clone();
+        return state
+            .audio
+            .lock()
+            .expect("audio lock poisoned")
+            .status
+            .clone();
     }
 
     let generation = {
@@ -71,12 +139,21 @@ pub fn set_active(state: &Arc<HostState>, app: &AppHandle, active: bool) -> Audi
         let Some(state) = weak.upgrade() else {
             return;
         };
-        let still_current = {
+        let (still_current, relay) = {
             let audio = state.audio.lock().expect("audio lock poisoned");
-            audio.generation == generation
+            (audio.generation == generation, audio.remote_requested)
         };
-        if still_current {
-            state.emit(&callback_app, "visualizer://frame", frame);
+        if !still_current {
+            return;
+        }
+        let wire = if relay {
+            Some(wire_frame(&frame))
+        } else {
+            None
+        };
+        state.emit(&callback_app, "visualizer://frame", frame);
+        if let Some(frame) = wire {
+            state.send_ws(ClientMessage::VisualizerFrame { frame });
         }
     });
 
@@ -98,13 +175,19 @@ pub fn set_active(state: &Arc<HostState>, app: &AppHandle, active: bool) -> Audi
                 }
             };
             if stale {
-                // Capture was disabled while the thread was starting. The
-                // handle was dropped when `stale` branch dropped `handle`
-                // earlier only if not stored; ensure it is stored nowhere and
-                // returns promptly.
-                return state.audio.lock().expect("audio lock poisoned").status.clone();
+                return state
+                    .audio
+                    .lock()
+                    .expect("audio lock poisoned")
+                    .status
+                    .clone();
             }
-            state.audio.lock().expect("audio lock poisoned").status.clone()
+            state
+                .audio
+                .lock()
+                .expect("audio lock poisoned")
+                .status
+                .clone()
         }
         Err(err) => {
             tracing::warn!(error = %err, "visualiser capture could not start");
@@ -134,11 +217,76 @@ pub fn set_active(state: &Arc<HostState>, app: &AppHandle, active: bool) -> Audi
     status
 }
 
+/// The local stage/canvas asks for capture. Capture keeps running while any
+/// remote device is also watching.
+pub fn set_local_active(state: &Arc<HostState>, app: &AppHandle, active: bool) -> AudioStatus {
+    {
+        let mut audio = state.audio.lock().expect("audio lock poisoned");
+        audio.local_requested = active;
+    }
+    apply_requested(state, app)
+}
+
+/// A remote device (the iPhone) asked for live visualiser frames. Capture is
+/// enabled only while this PC owns playback, so another signed-in desktop does
+/// not capture or relay its own audio to the phone.
+pub fn set_remote_active(state: &Arc<HostState>, app: &AppHandle, active: bool) -> AudioStatus {
+    {
+        let mut audio = state.audio.lock().expect("audio lock poisoned");
+        audio.remote_wanted = active;
+    }
+    reconcile_remote_capture(state, app)
+}
+
+/// Re-check remote capture demand after playback ownership changes. Call this
+/// whenever the synced playback snapshot changes.
+pub fn reconcile_remote_capture(state: &Arc<HostState>, app: &AppHandle) -> AudioStatus {
+    let wanted = {
+        let audio = state.audio.lock().expect("audio lock poisoned");
+        audio.remote_wanted
+    };
+    let desired = wanted && state.owns_playback();
+    let changed = {
+        let mut audio = state.audio.lock().expect("audio lock poisoned");
+        if audio.remote_requested == desired {
+            false
+        } else {
+            audio.remote_requested = desired;
+            true
+        }
+    };
+    if changed {
+        apply_requested(state, app)
+    } else {
+        state
+            .audio
+            .lock()
+            .expect("audio lock poisoned")
+            .status
+            .clone()
+    }
+}
+
+/// Reset both requesters and stop capture. Used on sign-out or session
+/// revocation, where an `Arc<HostState>` is not available at every call site.
+pub fn clear_requests(state: &HostState, app: &AppHandle) -> AudioStatus {
+    {
+        let mut audio = state.audio.lock().expect("audio lock poisoned");
+        audio.local_requested = false;
+        audio.remote_requested = false;
+        audio.remote_wanted = false;
+    }
+    stop_capture(state, app)
+}
+
 /// Stop capture on shutdown without requiring the UI to call again.
 pub fn shutdown(state: &Arc<HostState>) {
     let handle = {
         let mut audio = state.audio.lock().expect("audio lock poisoned");
         audio.generation = audio.generation.wrapping_add(1);
+        audio.local_requested = false;
+        audio.remote_requested = false;
+        audio.remote_wanted = false;
         audio.handle.take()
     };
     drop(handle);

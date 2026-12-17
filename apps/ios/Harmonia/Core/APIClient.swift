@@ -266,7 +266,7 @@ actor APIClient {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("Harmonia-iOS/0.1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("Harmonia-iOS/\(HarmoniaAppVersion.string)", forHTTPHeaderField: "User-Agent")
         if let bodyData {
             request.httpBody = bodyData
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

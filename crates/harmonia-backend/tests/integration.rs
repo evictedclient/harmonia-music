@@ -12,7 +12,8 @@ use harmonia_backend::config::Config;
 use harmonia_backend::state::AppState;
 use harmonia_protocol::{
     ClientMessage, DevicePollResponse, PairingClaimRequest, PairingPayload, PlaybackSnapshot,
-    PlaybackStatus, PlayerCommand, RepeatMode, ServerMessage, Track, DEVICE_CODE_TTL_SECS,
+    PlaybackStatus, PlayerCommand, RepeatMode, ServerMessage, Track, VisualizerFrame,
+    DEVICE_CODE_TTL_SECS, VISUALIZER_BAND_COUNT, VISUALIZER_WAVE_COUNT,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -1583,6 +1584,389 @@ async fn websocket_auth_and_sync_flow() {
     let _ = ws_phone.close(None).await;
     server.abort();
     let _ = app.state;
+}
+
+fn sample_visualizer_frame() -> VisualizerFrame {
+    VisualizerFrame {
+        bands: (0..VISUALIZER_BAND_COUNT)
+            .map(|i| (i as f32 + 1.0) / 128.0)
+            .collect(),
+        waveform: (0..VISUALIZER_WAVE_COUNT)
+            .map(|i| ((i as f32) / 64.0 - 1.0) * 0.5)
+            .collect(),
+        rms: 0.3,
+        peak: 0.8,
+        energy: 0.45,
+        beat: true,
+        sample_rate: 48_000,
+    }
+}
+
+#[tokio::test]
+async fn websocket_visualizer_relay_and_watch_lifecycle() {
+    let app = setup().await;
+    let desktop = mobile_login(&app, "Studio PC").await;
+    let phone = mobile_login(&app, "iPhone").await;
+    let tablet = mobile_login(&app, "iPad").await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_router = app.router.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            server_router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    let mut ws_desktop = connect_ws(addr, &desktop.access_token).await;
+    recv_until(&mut ws_desktop, "desktop hello", |m| {
+        matches!(m, ServerMessage::Hello { .. })
+    })
+    .await;
+    recv_until(&mut ws_desktop, "desktop sync_state", |m| {
+        matches!(m, ServerMessage::SyncState { .. })
+    })
+    .await;
+
+    let mut ws_phone = connect_ws(addr, &phone.access_token).await;
+    recv_until(&mut ws_phone, "phone hello", |m| {
+        matches!(m, ServerMessage::Hello { .. })
+    })
+    .await;
+    recv_until(&mut ws_phone, "phone sync_state", |m| {
+        matches!(m, ServerMessage::SyncState { .. })
+    })
+    .await;
+
+    let mut ws_tablet = connect_ws(addr, &tablet.access_token).await;
+    recv_until(&mut ws_tablet, "tablet hello", |m| {
+        matches!(m, ServerMessage::Hello { .. })
+    })
+    .await;
+    recv_until(&mut ws_tablet, "tablet sync_state", |m| {
+        matches!(m, ServerMessage::SyncState { .. })
+    })
+    .await;
+
+    // Phone starts watching; desktop (and other devices) learn visuals are wanted.
+    send_client(
+        &mut ws_phone,
+        &ClientMessage::VisualizerWatch { active: true },
+    )
+    .await;
+    match recv_until(&mut ws_desktop, "watch active", |m| {
+        matches!(m, ServerMessage::VisualizerWatchState { .. })
+    })
+    .await
+    {
+        ServerMessage::VisualizerWatchState { active } => assert!(active),
+        _ => unreachable!(),
+    }
+    recv_until(&mut ws_tablet, "tablet watch active", |m| {
+        matches!(m, ServerMessage::VisualizerWatchState { .. })
+    })
+    .await;
+
+    // Valid frame is relayed to the watcher with sender identity and values.
+    let frame = sample_visualizer_frame();
+    send_client(
+        &mut ws_desktop,
+        &ClientMessage::VisualizerFrame {
+            frame: frame.clone(),
+        },
+    )
+    .await;
+    match recv_until(&mut ws_phone, "relayed visualizer frame", |m| {
+        matches!(m, ServerMessage::VisualizerFrame { .. })
+    })
+    .await
+    {
+        ServerMessage::VisualizerFrame {
+            from_device_id,
+            from_device_name,
+            frame: relayed,
+            sent_at_ms,
+        } => {
+            assert_eq!(from_device_id, desktop.device.id);
+            assert_eq!(from_device_name, "Studio PC");
+            assert_eq!(*relayed, frame);
+            assert!(sent_at_ms > 0);
+        }
+        _ => unreachable!(),
+    }
+
+    // Non-watching tablet must not receive frames. Ping/pong ordering proves
+    // no frame was queued before its pong.
+    send_client(&mut ws_tablet, &ClientMessage::Ping { nonce: 501 }).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let msg = tokio::time::timeout(remaining, ws_tablet.next())
+            .await
+            .expect("timed out waiting for tablet pong")
+            .expect("tablet socket closed")
+            .expect("tablet socket error");
+        if let WsMessage::Text(text) = msg {
+            let parsed: ServerMessage = serde_json::from_str(text.as_str()).unwrap();
+            assert!(
+                !matches!(parsed, ServerMessage::VisualizerFrame { .. }),
+                "non-watching device received a visualizer frame"
+            );
+            if matches!(parsed, ServerMessage::Pong { nonce: 501 }) {
+                break;
+            }
+        }
+    }
+
+    // Invalid frames are rejected directly to the sender and never relayed.
+    let mut bad = frame.clone();
+    bad.bands.pop();
+    send_client(
+        &mut ws_desktop,
+        &ClientMessage::VisualizerFrame { frame: bad },
+    )
+    .await;
+    match recv_until(&mut ws_desktop, "bad frame error", |m| {
+        matches!(m, ServerMessage::Error { .. })
+    })
+    .await
+    {
+        ServerMessage::Error { code, .. } => assert_eq!(code, "bad_request"),
+        _ => unreachable!(),
+    }
+    let mut out_of_range = frame.clone();
+    out_of_range.energy = 1.5;
+    send_client(
+        &mut ws_desktop,
+        &ClientMessage::VisualizerFrame {
+            frame: out_of_range,
+        },
+    )
+    .await;
+    match recv_until(&mut ws_desktop, "out of range error", |m| {
+        matches!(m, ServerMessage::Error { .. })
+    })
+    .await
+    {
+        ServerMessage::Error { code, .. } => assert_eq!(code, "bad_request"),
+        _ => unreachable!(),
+    }
+
+    // A reconnect while a watcher is active learns that visuals are wanted.
+    let mut ws_desktop_two = connect_ws(addr, &desktop.access_token).await;
+    recv_until(&mut ws_desktop_two, "reconnected hello", |m| {
+        matches!(m, ServerMessage::Hello { .. })
+    })
+    .await;
+    recv_until(&mut ws_desktop_two, "reconnected sync", |m| {
+        matches!(m, ServerMessage::SyncState { .. })
+    })
+    .await;
+    match recv_until(&mut ws_desktop_two, "reconnected watch state", |m| {
+        matches!(m, ServerMessage::VisualizerWatchState { .. })
+    })
+    .await
+    {
+        ServerMessage::VisualizerWatchState { active } => assert!(active),
+        _ => unreachable!(),
+    }
+    let _ = ws_desktop.close(None).await;
+    drop(ws_desktop);
+
+    // Phone stops watching; desktop two learns no one wants visuals.
+    send_client(
+        &mut ws_phone,
+        &ClientMessage::VisualizerWatch { active: false },
+    )
+    .await;
+    match recv_until(&mut ws_desktop_two, "watch inactive", |m| {
+        matches!(m, ServerMessage::VisualizerWatchState { .. })
+    })
+    .await
+    {
+        ServerMessage::VisualizerWatchState { active } => assert!(!active),
+        _ => unreachable!(),
+    }
+
+    // Frames with no watchers are dropped silently. Phone ping proves nothing
+    // was relayed into its queue.
+    send_client(
+        &mut ws_desktop_two,
+        &ClientMessage::VisualizerFrame { frame },
+    )
+    .await;
+    send_client(&mut ws_phone, &ClientMessage::Ping { nonce: 502 }).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let msg = tokio::time::timeout(remaining, ws_phone.next())
+            .await
+            .expect("timed out waiting for phone pong")
+            .expect("phone socket closed")
+            .expect("phone socket error");
+        if let WsMessage::Text(text) = msg {
+            let parsed: ServerMessage = serde_json::from_str(text.as_str()).unwrap();
+            assert!(
+                !matches!(parsed, ServerMessage::VisualizerFrame { .. }),
+                "frame relayed with no active watchers"
+            );
+            if matches!(parsed, ServerMessage::Pong { nonce: 502 }) {
+                break;
+            }
+        }
+    }
+
+    // Watching again then closing the socket broadcasts watch inactive once.
+    send_client(
+        &mut ws_phone,
+        &ClientMessage::VisualizerWatch { active: true },
+    )
+    .await;
+    recv_until(&mut ws_desktop_two, "watch active again", |m| {
+        matches!(m, ServerMessage::VisualizerWatchState { active: true })
+    })
+    .await;
+    let _ = ws_phone.close(None).await;
+    drop(ws_phone);
+    match recv_until(&mut ws_desktop_two, "watch inactive on close", |m| {
+        matches!(m, ServerMessage::VisualizerWatchState { .. })
+    })
+    .await
+    {
+        ServerMessage::VisualizerWatchState { active } => assert!(!active),
+        _ => unreachable!(),
+    }
+
+    let _ = ws_tablet.close(None).await;
+    let _ = ws_desktop_two.close(None).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn websocket_visualizer_frame_cap_and_revoked_watcher_cleanup() {
+    let app = setup().await;
+    let desktop = mobile_login(&app, "Studio PC").await;
+    let phone = mobile_login(&app, "iPhone").await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_router = app.router.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            server_router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    let mut ws_desktop = connect_ws(addr, &desktop.access_token).await;
+    recv_until(&mut ws_desktop, "desktop hello", |m| {
+        matches!(m, ServerMessage::Hello { .. })
+    })
+    .await;
+    recv_until(&mut ws_desktop, "desktop sync", |m| {
+        matches!(m, ServerMessage::SyncState { .. })
+    })
+    .await;
+    let mut ws_phone = connect_ws(addr, &phone.access_token).await;
+    recv_until(&mut ws_phone, "phone hello", |m| {
+        matches!(m, ServerMessage::Hello { .. })
+    })
+    .await;
+    recv_until(&mut ws_phone, "phone sync", |m| {
+        matches!(m, ServerMessage::SyncState { .. })
+    })
+    .await;
+
+    send_client(
+        &mut ws_phone,
+        &ClientMessage::VisualizerWatch { active: true },
+    )
+    .await;
+    recv_until(&mut ws_desktop, "watch active", |m| {
+        matches!(m, ServerMessage::VisualizerWatchState { active: true })
+    })
+    .await;
+
+    // A burst of 200 frames must be capped at 45/sec without closing either
+    // socket or counting toward the general 120-message flood limit.
+    let frame = sample_visualizer_frame();
+    for _ in 0..200 {
+        send_client(
+            &mut ws_desktop,
+            &ClientMessage::VisualizerFrame {
+                frame: frame.clone(),
+            },
+        )
+        .await;
+    }
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let mut frames_seen = 0usize;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let mut saw_pong = false;
+    send_client(&mut ws_phone, &ClientMessage::Ping { nonce: 777 }).await;
+    while !saw_pong {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let msg = tokio::time::timeout(remaining, ws_phone.next())
+            .await
+            .expect("timed out waiting for capped frames and pong")
+            .expect("phone socket closed during frame burst")
+            .expect("phone socket error");
+        if let WsMessage::Text(text) = msg {
+            let parsed: ServerMessage = serde_json::from_str(text.as_str()).unwrap();
+            match parsed {
+                ServerMessage::VisualizerFrame { .. } => frames_seen += 1,
+                ServerMessage::Pong { nonce: 777 } => saw_pong = true,
+                ServerMessage::Error { code, .. } => {
+                    panic!("frame burst produced an error: {code}")
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        frames_seen, 45,
+        "frame cap should accept exactly 45 in one second"
+    );
+
+    // General messages still work after the burst (socket not rate-limited).
+    send_client(&mut ws_desktop, &ClientMessage::Ping { nonce: 778 }).await;
+    match recv_until(&mut ws_desktop, "desktop pong after burst", |m| {
+        matches!(m, ServerMessage::Pong { nonce: 778 })
+    })
+    .await
+    {
+        ServerMessage::Pong { nonce } => assert_eq!(nonce, 778),
+        _ => unreachable!(),
+    }
+
+    // Revoking the watching phone clears its watcher and informs the desktop.
+    let revoked = call(
+        &app,
+        Method::DELETE,
+        &format!("/v1/devices/{}", phone.device.id),
+        Some(&desktop.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{}", revoked.text);
+    match recv_until(&mut ws_desktop, "watch inactive after revoke", |m| {
+        matches!(m, ServerMessage::VisualizerWatchState { .. })
+    })
+    .await
+    {
+        ServerMessage::VisualizerWatchState { active } => assert!(!active),
+        _ => unreachable!(),
+    }
+    assert!(
+        wait_for_socket_close(&mut ws_phone).await,
+        "revoked watcher kept its live WebSocket"
+    );
+
+    let _ = ws_desktop.close(None).await;
+    server.abort();
 }
 
 async fn wait_for_socket_close(ws: &mut ClientWs) -> bool {

@@ -205,6 +205,18 @@ back an image, and restore the latest SQLite backup if a schema change
 requires it. Back up `.env` (especially `HARMONIA_MASTER_KEY`) separately;
 losing it means stored Spotify tokens cannot be decrypted.
 
+## Client releases and auto-updates
+
+Normal GitHub releases (not prerelease) carry the signed Windows installer,
+its `.sig`, `latest.json` and the unsigned iOS IPA. The desktop updater reads
+`https://github.com/evictedclient/harmonia-music/releases/latest/download/latest.json`;
+if a newer release is published as prerelease, existing apps will not see it.
+The signing key is stored only in the `TAURI_SIGNING_PRIVATE_KEY` Actions
+secret and in the owner's password manager; see `docs/SETUP.md` "Releasing an
+update". Bump the workspace/desktop/iOS versions before tagging `vX.Y.Z`;
+both release workflows reject a mismatched tag. The iOS app checks releases
+but sideloaded apps must be reinstalled manually with a sideload tool.
+
 ## Operational checklist
 
 - [ ] DNS A/AAAA record points to the VM.
@@ -219,7 +231,7 @@ losing it means stored Spotify tokens cannot be decrypted.
 
 ## What was verified
 
-The backend's 29 tests (16 unit + 13 integration) pass, the release binary
+The backend's 31 tests (16 unit + 15 integration) pass, the release binary
 builds, and it boots and answers `/healthz` and `/v1/meta` with security
 headers. The multi-architecture container image is built in GitHub Actions
 and published to GHCR.
@@ -228,7 +240,11 @@ The two-container Compose/Caddy stack was not run on the development PC (it
 had no Docker daemon). A shared-host deployment (host Caddy plus a loopback
 backend container using `deploy/docker-compose.host-caddy.yml`) was verified
 live on Oracle Cloud on 2026-12-17: Let's Encrypt TLS, HTTP→HTTPS redirect,
-`/healthz`, `/v1/meta`, `/device`, security headers, and isolation of the
-backend port from the internet. Authenticated Spotify sign-in, catalogue,
-pairing and sync were not tested because Spotify credentials were not
-configured on that server yet.
+`/healthz`, `/v1/meta` (`spotify_configured: true` after adding the Spotify
+credentials with `~/set-harmonia-spotify.sh`), `/device`, security headers, and
+isolation of the backend port from the internet. The owner confirmed live
+sign-in and device pairing work. The deployed backend is still v0.1.0; after
+upgrading to v0.2.0, redeploy it with the shared-host override commands above
+so the visualizer relay, device disconnect cleanup and ghost-session handling
+are live. Rebuild the multi-arch image from the tagged commit first (the
+backend image workflow publishes image tags `X.Y.Z`, `X.Y`, `latest`, `main`).

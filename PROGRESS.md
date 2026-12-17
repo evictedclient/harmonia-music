@@ -2,6 +2,58 @@
 
 Updated: 2026-12-17
 
+## Working tree: 0.2.0 (uncommitted, not released)
+
+- Request: make the iPhone visualizer match the PC, add easy device disconnect,
+  add auto-updates, and fix remaining gaps from the original brief.
+- Visualizer relay: `harmonia-protocol` adds `visualizer_watch`,
+  `visualizer_watch_state`, `visualizer_frame` (64 bands, 128 waveform values,
+  rms/peak/beat/energy/sample_rate; no audio). Backend tracks watchers per
+  account/connection, relays only to watchers of the same account excluding
+  the sender, validates ranges, drops above 45 frames/s with a separate
+  limiter, never persists frames, and cleans watchers on disconnect, token
+  expiry or revocation. Desktop starts WASAPI loopback when either the local
+  canvas or an iPhone watcher needs frames and forwards compact frames over
+  the sync WebSocket; the desktop captures for a watcher only while it is the
+  playback owner (new owners are notified on handoff) and the iPhone accepts
+  frames only from the current playback owner. The iPhone only requests frames
+  while Now Playing is visible, the app is active and the PC owns a playing
+  track. The iPhone
+  visualizer is a faithful Swift port of `apps/desktop/src/visualizer.ts`
+  (five modes, palettes, smoothing, beat pulse, mirror, reduced motion) and
+  shows `Live from <PC>`, `Live FFT · local file`, waiting or ambient badges.
+- Disconnect flow: desktop Devices modal and iPhone Devices screen now show
+  Disconnect buttons for other devices and Sign out for the current device,
+  each with confirmation. Backend revocation closes live sockets and cleans
+  watchers; desktop/iOS detect a missing self in `devices_changed`, clear the
+  local session and show a plain reason instead of ghosting.
+- Auto-updates: desktop uses `tauri-plugin-updater` 2 with minisign signing
+  (`TAURI_SIGNING_PRIVATE_KEY` Actions secret, public key in
+  `tauri.conf.json`, endpoint
+  `https://github.com/evictedclient/harmonia-music/releases/latest/download/latest.json`);
+  checks after 8 s and every 6 h, auto-installs and relaunches, plus manual
+  Check for updates / Install and restart in Settings → Account. Release
+  workflow signs the NSIS build, collects `.sig`, generates `latest.json` via
+  `scripts/make-updater-manifest.mjs`, verifies tag/version match and publishes
+  normal (non-prerelease) releases. iOS adds `Core/UpdateChecker.swift` and a
+  Settings → Updates section with release notes, release page and IPA links;
+  sideloaded iOS apps cannot self-replace.
+- 0.2.0 version bump across Cargo workspace/lockfile, desktop package/lockfile,
+  `tauri.conf.json`, app defaults/fixtures and iOS `project.yml` (build 2).
+  Hardcoded user agents now derive from the app version. iOS workflow verifies
+  the tag against `MARKETING_VERSION`; both release workflows refuse mismatch.
+- Docs updated: `API.md`, `ARCHITECTURE.md`, `DESIGN.md`, `USAGE.md`,
+  `SETUP.md`, `DEPLOYMENT.md`, `SIDELOADING.md`, `DESKTOP_BRIDGE.md`, README.
+- Checks: `cargo test --locked --workspace --exclude harmonia-desktop` passed
+  (107 tests: protocol 14, core 14, Spotify 18 + 5 mock API, audio 18, FFI 7,
+  backend 16 unit + 15 integration); `cargo check --locked -p harmonia-desktop`
+  passed; desktop `npm run build` passed; manifest script syntax and sample
+  output validated; workflow YAML parsed. Swift was not compiled locally (no
+  macOS/Xcode on this PC) and the new updater/relay/disconnect flows were not
+  tested end to end: the live backend is still 0.1.0 and no v0.2.0 release
+  exists yet. A v0.2.0 redeploy is needed for live visualizer mirroring and
+  disconnect handling.
+
 ## Release v0.1.0
 
 - Tag `v0.1.0` on `main` (tag workflow commit `66925e9`), GitHub prerelease:
@@ -28,15 +80,16 @@ Updated: 2026-12-17
 - Public URL uses an sslip.io hostname that resolves to the VM; the host Caddy
   site block has a Let's Encrypt certificate. Verified from the internet:
   `/healthz` 200 (`version: "0.1.0"`) with security headers, `/v1/meta` with
-  `protocol_version: 1` and `spotify_configured: false`, `/device` sign-in page
-  (400 no-code), HTTP 308 to HTTPS, existing host sites still up, and port 8788
-  not reachable publicly.
-- Server `.env` is mode 600 with a generated 32-byte `HARMONIA_MASTER_KEY`.
-  Spotify credentials are blank: sign-in and catalogue return 503 until
-  `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` are added and the redirect URI
-  `https://harmonia.132.145.26.29.sslip.io/v1/auth/spotify/callback` is
-  registered in the Spotify developer app. An initial data-volume and `.env`
-  backup is in `~/harmonia-backups` (mode 700, `.env` copy mode 600).
+  `protocol_version: 1` and `spotify_configured: true`, `/device` sign-in page,
+  HTTP 308 to HTTPS, existing host sites still up, and port 8788 not reachable
+  publicly.
+- Server `.env` is mode 600 with a generated 32-byte `HARMONIA_MASTER_KEY` and
+  Spotify client credentials added with `~/set-harmonia-spotify.sh` (redirect
+  URI `https://harmonia.132.145.26.29.sslip.io/v1/auth/spotify/callback`).
+  The owner confirmed live Spotify sign-in and device pairing work. Initial
+  data-volume and `.env` backups are in `~/harmonia-backups` (mode 700). The
+  server clone is still on the 0.1.0 code; the 0.2.0 backend changes are not
+  deployed yet.
 
 ## Done and merged on `main`
 
@@ -94,19 +147,20 @@ Updated: 2026-12-17
 - Local Windows debug/release builds and a WASAPI loopback capture smoke test
   were run earlier; see `docs/SETUP.md`.
 
-## Not verified locally (needs credentials/hardware)
+## Not verified locally (needs hardware/CI/live deploy)
 
-- Live Spotify sign-in, catalog and playback (no Spotify Premium credentials or
-  developer app secrets on this PC).
+- Live Spotify sign-in and pairing were confirmed by the owner; catalogue,
+  playback and playlist/library mutations have not been exercised end to end.
 - Soloist playback (user-supplied Soloist binary and API key not present).
-- End-to-end phone pairing, remote control, Connect handoff, local audio and
-  visualiser on a physical iPhone (build is compile-verified and packed only).
+- 0.2.0 visualizer mirroring between PC and physical iPhone, Disconnect on both
+  apps, desktop auto-update install/relaunch, and iOS update checker have not
+  been run end to end. Live backend must be redeployed at 0.2.0 and a normal
+  v0.2.0 GitHub release published first; iOS Swift must compile on macOS CI.
 - Hand-driven desktop UI click-through; automated builds and screenshots exist,
   but the current release was not clicked through end to end.
 - Local Docker/Caddy run on Windows (no local Docker daemon). The live
   Oracle VM uses the existing host Caddy instead of the repository's bundled
-  Caddy; authenticated Spotify/pairing/sync checks on the live server wait for
-  Spotify credentials.
+  Caddy.
 - Sideloading with SideStore, AltStore or Sideloadly on an iPhone.
 - Playlist/library mutations against a live Spotify account.
 
@@ -114,8 +168,9 @@ Updated: 2026-12-17
 
 - iOS cannot stream full Spotify tracks inside a third-party app; "Spotify on
   this iPhone" hands playback to the official Spotify app via Connect. Live FFT
-  visuals on iOS run only for local files; Spotify playback shows an ambient
-  visual.
+  visuals run for local files, and PC-owned playback is mirrored live to the
+  iPhone over the relay; Spotify playback owned by the iPhone itself stays an
+  ambient visual.
 - Soloist and Spotify API keys are user-supplied and not bundled. Soloist builds
   expire after 90 days.
 - Spotify Development Mode limits catalogue sections and allows up to five

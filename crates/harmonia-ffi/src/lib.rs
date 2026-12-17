@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(harmonia_protocol_version(), PROTOCOL_VERSION);
         let version = unsafe { take_string(harmonia_core_version()) };
         assert_eq!(version, PRODUCT_VERSION);
-        assert_eq!(version, "0.1.0");
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
         harmonia_string_free(ptr::null_mut());
     }
 

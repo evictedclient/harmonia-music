@@ -35,6 +35,7 @@ import type {
   SoloistStatus,
   SpectrumFrame,
   Track,
+  UpdateInfo,
 } from "../types";
 import { createFixtures, makePseudoQrSvg, type Fixtures } from "./fixtures";
 import { normalizeBackendUrl, uid } from "../utils";
@@ -516,7 +517,7 @@ export class FixtureBridge implements Bridge {
 
   async bootstrap(): Promise<Bootstrap> {
     return {
-      version: "0.1.0",
+      version: "0.2.0",
       protocol_version: 1,
       backend_url: this.auth.backend_url,
       auth: this.authState(),
@@ -968,14 +969,28 @@ export class FixtureBridge implements Bridge {
     return { devices };
   }
 
-  /** Dev fixture extension mirroring the proposed host command. */
   async unlinkDevice(id: string): Promise<void> {
     await this.delay(140);
     const dev = this.fx.devices.find((d) => d.id === id);
     if (!dev) throw { code: "not_found", message: "That device is no longer linked." };
-    if (dev.is_current) throw { code: "validation_error", message: "Sign out to unlink this PC." };
+    if (dev.is_current) throw { code: "validation_error", message: "Sign out to disconnect this PC." };
     this.fx.devices = this.fx.devices.filter((d) => d.id !== id);
     this.emit("devices://changed", this.devices());
+  }
+
+  async updateCheck(): Promise<UpdateInfo> {
+    await this.delay(120);
+    return {
+      current_version: "0.2.0",
+      available: false,
+      version: null,
+      notes: null,
+      date: null,
+    };
+  }
+
+  async updateInstall(): Promise<void> {
+    await this.delay(200);
   }
 
   async handoff(deviceId: string, play?: boolean | null): Promise<void> {

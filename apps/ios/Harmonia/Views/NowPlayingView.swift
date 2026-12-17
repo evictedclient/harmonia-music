@@ -62,25 +62,13 @@ struct QueueRow: View {
 struct NowPlayingView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var showQueue = false
     @State private var showTargets = false
     @State private var isScrubbing = false
     @State private var scrubMs: Double = 0
     @State private var volumeDraft: Double? = nil
-
-    private var reduceMotion: Bool {
-        model.settings.appearance.reduce_motion || systemReduceMotion
-    }
-
-    private var liveFrame: SpectrumFrame? {
-        model.localPlayer.isActive ? model.localPlayer.spectrum : nil
-    }
-
-    private var isLiveFFT: Bool {
-        model.localPlayer.isActive && model.localPlayer.spectrum != nil
-    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -135,6 +123,15 @@ struct NowPlayingView: View {
                 .environmentObject(model)
         }
         .presentationBackground(Color.abyss)
+        .onAppear {
+            model.setVisualizerScreenActive(scenePhase == .active)
+        }
+        .onDisappear {
+            model.setVisualizerScreenActive(false)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            model.setVisualizerScreenActive(phase == .active)
+        }
     }
 
     private var topBar: some View {
@@ -193,17 +190,7 @@ struct NowPlayingView: View {
 
     private func porthole(_ track: Track) -> some View {
         ZStack {
-            VisualizerView(
-                mode: model.settings.visualizer.mode,
-                palette: model.settings.visualizer.palette,
-                sensitivity: model.settings.visualizer.sensitivity,
-                smoothing: model.settings.visualizer.smoothing,
-                mirror: model.settings.visualizer.mirror,
-                frame: liveFrame,
-                isPlaying: model.isPlaying,
-                reduceMotion: reduceMotion
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            NowPlayingVisualizerStage(feed: model.remoteVisualizer)
 
             Circle()
                 .fill(model.settings.visualizer.palette.stops.a.opacity(0.24))
@@ -227,11 +214,8 @@ struct NowPlayingView: View {
                 .strokeBorder(Color.hairline, lineWidth: 0.9)
         )
         .overlay(alignment: .topLeading) {
-            SourceBadge(
-                text: isLiveFFT ? "Live FFT" : "Ambient visual",
-                live: isLiveFFT
-            )
-            .padding(14)
+            NowPlayingSourceBadge(feed: model.remoteVisualizer)
+                .padding(14)
         }
         .overlay(alignment: .bottomTrailing) {
             if track.explicit {
@@ -404,15 +388,126 @@ struct NowPlayingView: View {
     }
 
     private var visualizerControls: some View {
+        NowPlayingVisualizerControls(feed: model.remoteVisualizer)
+    }
+
+    @ViewBuilder
+    private var upNextSection: some View {
+        if let snapshot = model.playback {
+            let upcoming = Array(snapshot.queue.upcoming.prefix(3))
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHeader(title: "Up next", actionTitle: "Queue") {
+                    showQueue = true
+                }
+                if upcoming.isEmpty {
+                    Text("The queue is empty.")
+                        .font(HF.body(13))
+                        .foregroundColor(.fog)
+                        .padding(.vertical, 4)
+                } else {
+                    VStack(spacing: 4) {
+                        ForEach(upcoming) { entry in
+                            QueueRow(entry: entry)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Observing visualizer subviews
+
+/// Observes the remote visualizer feed separately so 30 fps relay frames do
+/// not invalidate the whole Now Playing view and the rest of the app.
+private struct NowPlayingVisualizerStage: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var feed: RemoteVisualizerFeed
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+
+    private var stageFrame: SpectrumFrame? {
+        if model.localPlayer.isActive { return model.localPlayer.spectrum }
+        if model.isRemoteOwner { return feed.frame }
+        return nil
+    }
+
+    var body: some View {
+        VisualizerView(
+            mode: model.settings.visualizer.mode,
+            palette: model.settings.visualizer.palette,
+            sensitivity: model.settings.visualizer.sensitivity,
+            smoothing: model.settings.visualizer.smoothing,
+            mirror: model.settings.visualizer.mirror,
+            frame: stageFrame,
+            reduceMotion: model.settings.appearance.reduce_motion || systemReduceMotion
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct NowPlayingSourceBadge: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var feed: RemoteVisualizerFeed
+
+    private var localLive: Bool {
+        model.localPlayer.isActive && model.localPlayer.spectrum != nil
+    }
+
+    private var remoteLive: Bool {
+        model.isRemoteOwner && feed.live
+    }
+
+    private var badgeText: String {
+        if localLive { return "Live FFT · local file" }
+        if remoteLive { return "Live from \(model.ownerLabel)" }
+        if model.isRemoteOwner { return "Waiting for PC visuals" }
+        return "Ambient visual"
+    }
+
+    var body: some View {
+        SourceBadge(text: badgeText, live: localLive || remoteLive)
+    }
+}
+
+private struct NowPlayingVisualizerControls: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var feed: RemoteVisualizerFeed
+
+    private var localLive: Bool {
+        model.localPlayer.isActive && model.localPlayer.spectrum != nil
+    }
+
+    private var remoteLive: Bool {
+        model.isRemoteOwner && feed.live
+    }
+
+    private var statusText: String {
+        if localLive { return "Live FFT · local file" }
+        if remoteLive { return "Live from \(model.ownerLabel)" }
+        if model.isRemoteOwner { return "Waiting for PC visuals" }
+        return "Ambient visual"
+    }
+
+    private var hintText: String? {
+        if localLive || remoteLive { return nil }
+        if model.isRemoteOwner {
+            return "Waiting for live visuals from \(model.ownerLabel). Keep Harmonia open on the PC while it plays; the PC analyses its system audio and sends the spectrum here."
+        }
+        return "Ambient visual. iOS does not allow apps to capture Spotify audio. Local files use live FFT visuals on this iPhone; when your PC plays and owns playback, its live visuals mirror here."
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Visualiser")
                     .font(HF.semibold(14))
                     .foregroundColor(.shell)
                 Spacer()
-                Text(isLiveFFT ? "Live FFT from this file" : "Ambient visual")
+                Text(statusText)
                     .font(HF.caption(11))
-                    .foregroundColor(isLiveFFT ? .tidal : .lantern)
+                    .foregroundColor((localLive || remoteLive) ? .tidal : .lantern)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -432,8 +527,8 @@ struct NowPlayingView: View {
                 }
                 .padding(.vertical, 1)
             }
-            if !isLiveFFT {
-                Text("Ambient visual. iOS does not allow apps to capture Spotify audio. Local files show live FFT visuals.")
+            if let hintText {
+                Text(hintText)
                     .font(HF.body(12))
                     .foregroundColor(.fog)
                     .lineSpacing(2.2)
@@ -482,30 +577,6 @@ struct NowPlayingView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("\(palette.title) palette")
         .accessibilityAddTraits(selected ? AccessibilityTraits.isSelected : AccessibilityTraits())
-    }
-
-    @ViewBuilder
-    private var upNextSection: some View {
-        if let snapshot = model.playback {
-            let upcoming = Array(snapshot.queue.upcoming.prefix(3))
-            VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(title: "Up next", actionTitle: "Queue") {
-                    showQueue = true
-                }
-                if upcoming.isEmpty {
-                    Text("The queue is empty.")
-                        .font(HF.body(13))
-                        .foregroundColor(.fog)
-                        .padding(.vertical, 4)
-                } else {
-                    VStack(spacing: 4) {
-                        ForEach(upcoming) { entry in
-                            QueueRow(entry: entry)
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 

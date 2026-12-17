@@ -8,6 +8,7 @@ mod config;
 mod error;
 mod soloist;
 mod state;
+mod updater;
 
 use state::HostState;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ fn main() {
         .init();
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
             let state = HostState::load(&handle).map_err(|e| -> Box<dyn std::error::Error> {
@@ -40,6 +42,7 @@ fn main() {
                 backend::start_ws_task(handle.clone(), state.clone());
             }
             soloist::spawn_auto_launch(handle.clone(), state.clone());
+            updater::spawn_auto_check(handle.clone(), state.clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -76,6 +79,8 @@ fn main() {
             commands::history_clear,
             commands::settings_update,
             commands::visualizer_set_active,
+            commands::update_check,
+            commands::update_install,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Harmonia");

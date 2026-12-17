@@ -202,6 +202,20 @@ struct DevicesView: View {
     @State private var path = NavigationPath()
     @State private var busyConnectId: String? = nil
     @State private var busyUnlinkId: String? = nil
+    @State private var confirmDevice: DeviceSummary? = nil
+
+    private var confirmDisconnectTitle: String {
+        confirmDevice?.id == model.myDeviceId ? "Sign out this iPhone?" : "Disconnect this device?"
+    }
+
+    private var confirmDisconnectBinding: Binding<Bool> {
+        Binding(
+            get: { confirmDevice != nil },
+            set: { presented in
+                if !presented { confirmDevice = nil }
+            }
+        )
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -225,6 +239,42 @@ struct DevicesView: View {
                 RouteDestination(route: route)
             }
             .toolbar(.hidden, for: .navigationBar)
+        }
+        .confirmationDialog(
+            confirmDisconnectTitle,
+            isPresented: confirmDisconnectBinding,
+            titleVisibility: .visible
+        ) {
+            if let device = confirmDevice {
+                if device.id == model.myDeviceId {
+                    Button("Sign out", role: .destructive) {
+                        confirmDevice = nil
+                        busyUnlinkId = device.id
+                        Task {
+                            await model.signOut()
+                            busyUnlinkId = nil
+                        }
+                    }
+                } else {
+                    Button("Disconnect", role: .destructive) {
+                        confirmDevice = nil
+                        Task {
+                            busyUnlinkId = device.id
+                            await model.unlinkDevice(device)
+                            busyUnlinkId = nil
+                        }
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                confirmDevice = nil
+            }
+        } message: {
+            if let device = confirmDevice {
+                Text(device.id == model.myDeviceId
+                     ? "This iPhone will be signed out immediately. You will need a new QR code from the desktop to reconnect."
+                     : "\(device.name) will be signed out immediately and will need a new QR code from the desktop to reconnect.")
+            }
         }
         .task {
             await refreshAll()
@@ -320,7 +370,7 @@ struct DevicesView: View {
                 Image(systemName: "info.circle")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.fog)
-                Text("Spotify playback on this iPhone runs in the official Spotify app. Harmonia hands playback to it and controls it through Spotify Connect, then shows an ambient visual because iOS does not allow capturing Spotify audio.")
+                Text("Spotify playback on this iPhone runs in the official Spotify app. Harmonia hands playback to it and controls it through Spotify Connect, then shows an ambient visual because iOS does not allow capturing Spotify audio. When your PC owns playback, its live visuals are mirrored here.")
                     .font(HF.body(12))
                     .foregroundColor(.fog)
                     .lineSpacing(2.2)
@@ -441,25 +491,24 @@ struct DevicesView: View {
                 }
             }
             Spacer(minLength: 8)
-            if device.id != model.myDeviceId {
-                Button {
-                    Task {
-                        busyUnlinkId = device.id
-                        await model.unlinkDevice(device)
-                        busyUnlinkId = nil
-                    }
-                } label: {
-                    Text(busyUnlinkId == device.id ? "Removing…" : "Unlink")
-                        .font(HF.semibold(12))
-                        .foregroundColor(.coral)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 36)
-                        .background(Capsule(style: .continuous).fill(Color.coral.opacity(0.10)))
-                }
-                .buttonStyle(.plain)
-                .disabled(busyUnlinkId == device.id)
-                .accessibilityLabel("Unlink \(device.name)")
+            Button {
+                confirmDevice = device
+            } label: {
+                Text(busyUnlinkId == device.id
+                     ? (device.id == model.myDeviceId ? "Signing out…" : "Disconnecting…")
+                     : (device.id == model.myDeviceId ? "Sign out" : "Disconnect"))
+                    .font(HF.semibold(12))
+                    .foregroundColor(.coral)
+                    .padding(.horizontal, 14)
+                    .frame(minWidth: 88, minHeight: 44)
+                    .background(Capsule(style: .continuous).fill(Color.coral.opacity(0.10)))
+                    .overlay(Capsule(style: .continuous).strokeBorder(Color.coral.opacity(0.28), lineWidth: 0.8))
+                    .contentShape(Capsule())
             }
+            .buttonStyle(.plain)
+            .disabled(busyUnlinkId == device.id)
+            .opacity(busyUnlinkId == device.id ? 0.6 : 1)
+            .accessibilityLabel(device.id == model.myDeviceId ? "Sign out on this iPhone" : "Disconnect \(device.name)")
         }
         .padding(.vertical, 7)
     }
@@ -467,7 +516,7 @@ struct DevicesView: View {
     private var footerNote: some View {
         VStack(alignment: .leading, spacing: 8) {
             Hairline()
-            Text("Scan the QR code on the desktop app to link another iPhone. Linked devices can control playback when they own the session, and can hand playback to each other through Spotify Connect.")
+            Text("Scan the QR code on the desktop app to link another iPhone. Disconnect signs a device out immediately so it needs a new QR code to reconnect. Linked devices can control playback when they own the session, and can hand playback to each other through Spotify Connect.")
                 .font(HF.body(12))
                 .foregroundColor(.fog)
                 .lineSpacing(2.4)

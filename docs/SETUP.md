@@ -160,6 +160,8 @@ excludes it (`npm run build`; CI verifies this).
 
 ```powershell
 cd apps\desktop
+# Updater signing key is only needed for builds that should auto-update.
+$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$HOME\.tauri\harmonia-updater.key" -Raw
 npm run tauri build
 ```
 
@@ -167,11 +169,38 @@ Outputs:
 
 - `target/release/harmonia-desktop.exe` — portable executable
   (workspace target directory).
-- `target/release/bundle/nsis/Harmonia_0.1.0_x64-setup.exe` — per-user NSIS
-  installer.
+- `target/release/bundle/nsis/Harmonia_0.2.0_x64-setup.exe` — per-user NSIS
+  installer, with a `.sig` updater signature when the signing key is set.
 
-The GitHub **Windows desktop release** workflow builds the same artifacts and
-attaches them to version tags.
+The GitHub **Windows desktop release** workflow builds the same artifacts,
+signs the installer, generates `latest.json` with
+`scripts/make-updater-manifest.mjs`, and attaches the installer, `.sig`,
+`latest.json` and portable zip to a normal GitHub release. The app's updater
+reads `https://github.com/evictedclient/harmonia-music/releases/latest/download/latest.json`,
+so release tags must not be marked prerelease once auto-update is in use.
+
+### Releasing an update
+
+1. Bump the version everywhere: `Cargo.toml` `[workspace.package]`,
+   `apps/desktop/package.json` and its lockfile, `apps/desktop/src-tauri/tauri.conf.json`,
+   and `apps/ios/project.yml` (`MARKETING_VERSION`, plus increment
+   `CURRENT_PROJECT_VERSION`).
+2. For the updater signing key: keep the private key outside the repo (for
+   this project it is `C:\Users\heema\.tauri\harmonia-updater.key`, backup kept
+   in a password manager) and set its contents as GitHub Actions secret
+   `TAURI_SIGNING_PRIVATE_KEY`. The matching public key lives in
+   `tauri.conf.json` under `plugins.updater.pubkey`; never replace the key
+   pair once users have installed an updater-enabled build, or they cannot
+   verify future updates. To generate a new pair for a fresh project, run
+   `npm run tauri signer generate -- -w "$HOME/.tauri/harmonia-updater.key"`
+   from `apps/desktop`.
+3. Commit, tag with the matching `vX.Y.Z`, and push the tag. The iOS workflow
+   builds the unsigned IPA and the Windows workflow builds the signed installer
+   plus `latest.json`; both refuse a tag that does not match their configured
+   version. Do not mark the release prerelease if the desktop app should see it.
+4. Users on v0.2.0 or newer install the desktop update automatically. iPhone
+   users open Settings → Updates and reinstall the new IPA with their sideload
+   tool.
 
 ## 6. First-run walkthrough
 
@@ -225,6 +254,10 @@ cargo run -p harmonia-audio --example loopback_smoke
 GitHub Actions runs the Rust tests on Linux and Windows, checks the desktop
 UI bundle, compiles the Tauri host, builds the iOS IPA on macOS and publishes
 the backend container image. See [`.github/workflows`](../.github/workflows).
+The desktop release workflow verifies the updater signature exists and builds
+`artifacts/latest.json` from the `.sig` file; you can test the manifest script
+locally with `node scripts/make-updater-manifest.mjs` after setting `TAG`,
+`INSTALLER_PATH`, `SIG_PATH` and `GITHUB_REPOSITORY`.
 
 ## 9. Troubleshooting
 

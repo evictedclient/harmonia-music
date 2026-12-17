@@ -393,6 +393,14 @@ export interface SyncStatusPayload {
   message: string | null;
 }
 
+export interface UpdateInfo {
+  current_version: string;
+  available: boolean;
+  version: string | null;
+  notes: string | null;
+  date: string | null;
+}
+
 export const HARMONIA_EVENTS = [
   "auth://changed",
   "pairing://claimed",
@@ -443,6 +451,9 @@ export interface Bridge {
   historyClear(): Promise<void>;
   settingsUpdate(settings: HarmoniaSettings): Promise<HarmoniaSettings>;
   visualizerSetActive(active: boolean): Promise<AudioStatus>;
+  unlinkDevice(deviceId: string): Promise<void>;
+  updateCheck(): Promise<UpdateInfo>;
+  updateInstall(): Promise<void>;
   on<T>(event: HarmoniaEventName, handler: (payload: T) => void): Promise<() => void>;
 }
 

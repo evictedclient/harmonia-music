@@ -25,6 +25,7 @@ final class AppModel: ObservableObject {
     let api: APIClient
     let socket: SyncSocket
     let localPlayer: LocalAudioPlayer
+    let remoteVisualizer: RemoteVisualizerFeed
     private let store: SessionStore
 
     @Published var baseURL: String
@@ -48,6 +49,9 @@ final class AppModel: ObservableObject {
     @Published var isSigningIn: Bool = false
     @Published var didBootstrap: Bool = false
     @Published var historyRefreshToken: Int = 0
+    @Published var updateInfo: AppUpdateInfo? = nil
+    @Published var isCheckingForUpdates: Bool = false
+    @Published var updateCheckMessage: String? = nil
 
     private var cancellables = Set<AnyCancellable>()
     private var settingsUpdatedAt: Int64 = 0
@@ -63,12 +67,16 @@ final class AppModel: ObservableObject {
     private var lastServerRevision: UInt64 = 0
     private var phoneUpcoming: [QueueEntry] = []
     private var serverClockOffsetMs: Int64 = 0
+    private var visualizerWatching = false
+    private var visualizerScreenActive = false
+    private var didNotifyUpdate = false
 
     init(store: SessionStore = .shared) {
         self.store = store
         self.api = APIClient(store: store)
         self.socket = SyncSocket()
         self.localPlayer = LocalAudioPlayer()
+        self.remoteVisualizer = RemoteVisualizerFeed()
         self.baseURL = store.baseURL
         let savedTokens = store.loadTokens()
         self.session = savedTokens
@@ -112,6 +120,10 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: - Computed state
+
+    nonisolated static var appVersion: String {
+        HarmoniaAppVersion.string
+    }
 
     var myDeviceId: String? {
         session?.device.id ?? me?.current_device_id
@@ -227,6 +239,10 @@ final class AppModel: ObservableObject {
         guard session != nil else { return }
         connectSocket()
         await refreshMe()
+        Task { [weak self] in
+            guard let self, self.session != nil else { return }
+            await self.checkForUpdates(silent: true)
+        }
     }
 
     func refreshMe() async {
@@ -257,6 +273,13 @@ final class AppModel: ObservableObject {
 
     private func applyDevices(_ newDevices: [DeviceSummary]) {
         let currentId = myDeviceId
+        if session != nil, let currentId, !newDevices.isEmpty,
+           !newDevices.contains(where: { $0.id == currentId }) {
+            Task { [weak self] in
+                await self?.performSignOut(revoke: false, expired: true, reason: "This iPhone was disconnected.")
+            }
+            return
+        }
         devices = newDevices.map { device in
             var copy = device
             copy.is_current = device.id == currentId
@@ -298,6 +321,11 @@ final class AppModel: ObservableObject {
             }
             guard let self, !Task.isCancelled, self.session != nil else { return }
             self.connectSocket()
+            // Revalidate the session while reconnecting so a device revoked
+            // from another device signs out promptly instead of ghosting.
+            Task { [weak self] in
+                await self?.refreshMe()
+            }
         }
     }
 
@@ -308,6 +336,9 @@ final class AppModel: ObservableObject {
             reconnectTask?.cancel()
             reconnectTask = nil
             socket.send(.requestSync)
+            if visualizerWatching {
+                socket.send(.visualizerWatch(active: true))
+            }
             if pendingSettingsPublish {
                 socket.send(.settingsUpdate(settings))
                 pendingSettingsPublish = false
@@ -320,7 +351,7 @@ final class AppModel: ObservableObject {
     private func handleSessionExpired() {
         guard session != nil, !isSigningIn else { return }
         Task { [weak self] in
-            await self?.performSignOut(revoke: false, expired: true)
+            await self?.performSignOut(revoke: false, expired: true, reason: nil)
         }
     }
 
@@ -449,6 +480,9 @@ final class AppModel: ObservableObject {
         reconnectAttempt = 0
         lastServerRevision = 0
         didRestoreOwnership = false
+        visualizerScreenActive = false
+        visualizerWatching = false
+        remoteVisualizer.clear()
         connectTarget = nil
         phoneUpcoming = []
         lastPhoneTrackURI = nil
@@ -459,14 +493,15 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             await self.refreshMe()
             await self.refreshConnectDevices()
+            await self.checkForUpdates(silent: true)
         }
     }
 
     func signOut() async {
-        await performSignOut(revoke: true, expired: false)
+        await performSignOut(revoke: true, expired: false, reason: nil)
     }
 
-    private func performSignOut(revoke: Bool, expired: Bool) async {
+    private func performSignOut(revoke: Bool, expired: Bool, reason: String?) async {
         let hadSession = session != nil
         let previousSession = session
         let previousAccessToken = previousSession?.access_token
@@ -476,6 +511,9 @@ final class AppModel: ObservableObject {
         me = nil
         devices = []
         wsConnected = false
+        visualizerScreenActive = false
+        visualizerWatching = false
+        remoteVisualizer.clear()
         reconnectTask?.cancel()
         reconnectTask = nil
         phonePollTask?.cancel()
@@ -498,7 +536,7 @@ final class AppModel: ObservableObject {
         settingsPublishTask = nil
         historyRefreshToken += 1
         if expired {
-            authError = "Your session expired. Scan the desktop QR code again."
+            authError = reason ?? "Your session expired. Scan the desktop QR code again."
         }
     }
 
@@ -616,6 +654,15 @@ final class AppModel: ObservableObject {
             }
         case .historyStored:
             break
+        case .visualizerFrame(let fromDeviceId, _, let frame, _):
+            // Only the current playback owner's frames are valid; this stops
+            // a second signed-in PC from flickering frames into the phone.
+            guard fromDeviceId != myDeviceId,
+                  let ownerId = playback?.owner_device_id,
+                  ownerId == fromDeviceId else { break }
+            remoteVisualizer.push(frame)
+        case .visualizerWatchState:
+            break
         case .error(let code, let message):
             if code == "unauthorized" {
                 handleSessionExpired()
@@ -631,6 +678,9 @@ final class AppModel: ObservableObject {
         if localPlayer.isActive, let myId = myDeviceId, snapshot.owner_device_id != myId {
             return
         }
+        if let myId = myDeviceId, snapshot.owner_device_id == myId {
+            remoteVisualizer.clear()
+        }
         if snapshot.revision != 0 {
             if snapshot.revision < lastServerRevision {
                 return
@@ -638,6 +688,7 @@ final class AppModel: ObservableObject {
             lastServerRevision = snapshot.revision
         }
         playback = snapshot
+        refreshVisualizerWatchDemand()
     }
 
     private static func commandErrorText(_ error: String?) -> String {
@@ -656,6 +707,7 @@ final class AppModel: ObservableObject {
         guard let myId = myDeviceId else { return }
         if localPlayer.isActive {
             guard let snapshot = localPlayer.makeSnapshot(ownerId: myId, ownerName: myDeviceName) else { return }
+            remoteVisualizer.clear()
             playback = snapshot
             if wsConnected {
                 socket.send(.playbackState(snapshot))
@@ -671,6 +723,7 @@ final class AppModel: ObservableObject {
                 socket.send(.playbackState(idle))
             }
         }
+        refreshVisualizerWatchDemand()
     }
 
     private func handleLocalTrackStarted(_ track: LocalTrack) {
@@ -685,7 +738,9 @@ final class AppModel: ObservableObject {
         phonePollTask?.cancel()
         phonePollTask = nil
         connectTarget = nil
+        remoteVisualizer.clear()
         localPlayer.playList(startAt: index)
+        refreshVisualizerWatchDemand()
     }
 
     func importLocalFiles(_ urls: [URL]) async {
@@ -788,6 +843,7 @@ final class AppModel: ObservableObject {
             guard connectTarget != nil else { return }
             let snapshot = snapshotFromConnectState(state, ownerId: myId, ownerName: myDeviceName)
             playback = snapshot
+            refreshVisualizerWatchDemand()
             if publish && wsConnected {
                 socket.send(.playbackState(snapshot))
             }
@@ -1221,20 +1277,81 @@ final class AppModel: ObservableObject {
         return summary
     }
 
+    // MARK: - Visualizer relay
+
+    /// Called by Now Playing while the screen is visible and the app is active.
+    /// The PC is only asked to stream frames when it owns a playing track, so
+    /// opening Now Playing for local or phone playback never wakes PC capture.
+    func setVisualizerScreenActive(_ active: Bool) {
+        visualizerScreenActive = active
+        refreshVisualizerWatchDemand()
+    }
+
+    private var wantsVisualizerWatch: Bool {
+        guard visualizerScreenActive, session != nil, let myId = myDeviceId, let snapshot = playback else {
+            return false
+        }
+        return snapshot.owner_device_id != myId && snapshot.track != nil
+    }
+
+    private func refreshVisualizerWatchDemand() {
+        let wants = wantsVisualizerWatch
+        guard wants != visualizerWatching else { return }
+        visualizerWatching = wants
+        if wsConnected {
+            socket.send(.visualizerWatch(active: wants))
+        }
+        if !wants {
+            remoteVisualizer.clear()
+        }
+    }
+
     // MARK: - Devices
 
     func unlinkDevice(_ device: DeviceSummary) async {
         if device.id == myDeviceId {
-            showToast("Use Sign out to remove this iPhone.", level: .info)
+            await signOut()
             return
         }
         do {
             try await api.unlinkDevice(id: device.id)
             devices.removeAll { $0.id == device.id }
             me?.devices = devices
-            showToast("\(device.name) unlinked.", level: .success)
+            showToast("\(device.name) disconnected.", level: .success)
         } catch {
             showToast(error.localizedDescription, level: .warn)
+        }
+    }
+
+    // MARK: - Updates
+
+    /// Check GitHub for a newer release. Sideloaded iPhone apps cannot install
+    /// updates themselves, so this surfaces the update and release links.
+    func checkForUpdates(silent: Bool = false) async {
+        if isCheckingForUpdates { return }
+        isCheckingForUpdates = true
+        defer { isCheckingForUpdates = false }
+        do {
+            let info = try await UpdateChecker.fetchLatest(currentVersion: Self.appVersion)
+            updateInfo = info
+            if let info {
+                updateCheckMessage = "Update \(info.version) available"
+                if silent && !didNotifyUpdate {
+                    didNotifyUpdate = true
+                    showToast("Harmonia \(info.version) is available. Open Settings → Updates.", level: .info)
+                }
+            } else {
+                updateInfo = nil
+                updateCheckMessage = "Up to date"
+                if !silent {
+                    showToast("Harmonia is up to date.", level: .success)
+                }
+            }
+        } catch {
+            if !silent {
+                updateCheckMessage = "Could not check for updates"
+                showToast(error.localizedDescription, level: .warn)
+            }
         }
     }
 

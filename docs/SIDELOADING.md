@@ -17,20 +17,26 @@ Free Apple ID limits (set by Apple, not Harmonia):
 ### Option A — download the prebuilt unsigned IPA (recommended)
 
 1. Open <https://github.com/evictedclient/harmonia-music/releases>.
-2. Download `Harmonia-0.1.0-unsigned.ipa` from the latest release (for
-   example the `v0.1.0` prerelease).
+2. Download `Harmonia-<version>-unsigned.ipa` from the latest release (for
+   example `Harmonia-0.2.0-unsigned.ipa`).
 3. On Windows, verify the archive structure (PowerShell can expand it, or use
    Git Bash):
 
    ```bash
-   unzip -l Harmonia-0.1.0-unsigned.ipa | head
+   unzip -l Harmonia-0.2.0-unsigned.ipa | head
    ```
 
    It must contain `Payload/Harmonia.app/…`, including `Harmonia`,
    `Info.plist`, the font files and `Assets.car`.
 
 The IPA is intentionally **not signed**. SideStore/AltStore/Sideloadly add
-your signature when installing.
+your signature when installing. New releases also appear in the app under
+Settings → Updates, which checks GitHub for a newer version and opens the
+release page or IPA download. Because iOS does not let a sideloaded app
+replace itself, download the new IPA and install it over the existing app
+with the same Apple ID and bundle ID; local files and settings stay on the
+device. Delete the old app first only if your sideload tool refuses an
+in-place upgrade.
 
 ### Option B — build it yourself in GitHub Actions
 
@@ -45,8 +51,9 @@ your signature when installing.
    - packs `Payload/Harmonia.app` into `Harmonia-unsigned.ipa` and uploads
      the `harmonia-ios-unsigned-ipa` artifact (kept for 90 days).
 4. Download the artifact zip from the run summary and unzip it to get the
-   `.ipa`. Pushing a tag like `v0.1.0` also attaches the IPA to the GitHub
-   Release automatically.
+   `.ipa`. Pushing a tag like `v0.2.0` also attaches the IPA to the GitHub
+   Release automatically (a normal release, not a prerelease, so the desktop
+   updater can find `latest.json`).
 
 The workflow file is `.github/workflows/ios.yml`. It needs no Apple
 certificates, provisioning profiles or repository secrets.

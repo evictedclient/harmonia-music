@@ -4,7 +4,7 @@ use crate::config::{self, LocalConfig};
 use harmonia_audio::LoopbackHandle;
 use harmonia_protocol::{
     AccountSummary, ClientMessage, DeviceAuthStart, DeviceSummary, HarmoniaSettings,
-    PlaybackSnapshot, PlayerCommand, SpotifyProfile, TokenPair, PROTOCOL_VERSION, PRODUCT_VERSION,
+    PlaybackSnapshot, PlayerCommand, SpotifyProfile, TokenPair, PRODUCT_VERSION, PROTOCOL_VERSION,
 };
 use harmonia_spotify::soloist::{SoloistHandle, SoloistStateMapper};
 use serde::{Deserialize, Serialize};
@@ -160,6 +160,13 @@ pub struct AudioRuntime {
     pub generation: u64,
     pub handle: Option<LoopbackHandle>,
     pub status: AudioStatus,
+    /// The local UI has a visible visualiser canvas.
+    pub local_requested: bool,
+    /// At least one other device is watching visualiser frames.
+    pub remote_requested: bool,
+    /// A remote watcher asked for frames; only honoured while this PC owns
+    /// playback, so a second signed-in PC never captures/relays stale audio.
+    pub remote_wanted: bool,
 }
 
 pub struct HostState {
@@ -253,6 +260,9 @@ impl HostState {
                 generation: 0,
                 handle: None,
                 status: AudioStatus::default(),
+                local_requested: false,
+                remote_requested: false,
+                remote_wanted: false,
             }),
         }))
     }
@@ -284,6 +294,18 @@ impl HostState {
             .token
             .as_ref()
             .map(|pair| pair.device.id.clone())
+    }
+
+    /// True when this desktop device is the account's current playback owner.
+    pub fn owns_playback(&self) -> bool {
+        let Some(local_id) = self.local_device_id() else {
+            return false;
+        };
+        self.playback
+            .lock()
+            .expect("playback lock poisoned")
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.owner_device_id == local_id)
     }
 
     pub fn local_device_name(&self) -> String {
@@ -325,10 +347,19 @@ impl HostState {
         let config = self.config.lock().expect("config lock poisoned").clone();
         let auth_state = self.auth_state();
         let online = self.ws.lock().expect("ws lock poisoned").connected;
-        let playback = self.playback.lock().expect("playback lock poisoned").clone();
+        let playback = self
+            .playback
+            .lock()
+            .expect("playback lock poisoned")
+            .clone();
         let playback_revision = self.ws.lock().expect("ws lock poisoned").revision;
         let soloist = self.soloist.lock().await.status.clone();
-        let audio = self.audio.lock().expect("audio lock poisoned").status.clone();
+        let audio = self
+            .audio
+            .lock()
+            .expect("audio lock poisoned")
+            .status
+            .clone();
         let local_device_id = self.local_device_id();
         let local_device_name = self.local_device_name();
         Bootstrap {
@@ -444,9 +475,9 @@ impl HostState {
             };
             return Err(crate::error::BridgeError::new(code, message));
         };
-        handle
-            .send_player_command(command)
-            .map_err(|_| crate::error::BridgeError::new("soloist_not_running", "Soloist is not connected."))
+        handle.send_player_command(command).map_err(|_| {
+            crate::error::BridgeError::new("soloist_not_running", "Soloist is not connected.")
+        })
     }
 }
 

@@ -21,6 +21,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify tag matches app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          conf_version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          cargo_version=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ "$tag_version" != "$conf_version" ] || [ "$tag_version" != "$cargo_version" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match desktop version (tauri.conf.json=${conf_version}, Cargo.toml=${cargo_version})."
+            exit 1
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -40,6 +53,8 @@ jobs:
 
       - name: Build Tauri app and NSIS installer
         working-directory: apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: npm run tauri build
 
       - name: Collect artifacts
@@ -48,9 +63,14 @@ jobs:
           set -euo pipefail
           mkdir -p artifacts
           cp target/release/harmonia-desktop.exe artifacts/Harmonia.exe
-          installer=$(find target/release/bundle/nsis -name "*.exe" | head -1)
+          installer=$(find target/release/bundle/nsis -name "*-setup.exe" | head -1)
           test -n "$installer"
           cp "$installer" artifacts/
+          test -f "${installer}.sig"
+          cp "${installer}.sig" artifacts/
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            printf '%s\n' "Harmonia ${GITHUB_REF_NAME} for Windows x64. Includes the signed NSIS installer, a portable executable and the updater manifest. Requires your own Spotify Soloist build and API key, plus a Harmonia backend." > artifacts/release-notes.md
+          fi
           ls -lh artifacts
 
       - name: Upload Windows artifacts
@@ -66,6 +86,22 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path artifacts/Harmonia.exe -DestinationPath Harmonia-windows-portable.zip -Force
 
+      - name: Generate updater manifest
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          installer=$(find artifacts -maxdepth 1 -name "*-setup.exe" | head -1)
+          test -n "$installer"
+          test -f "${installer}.sig"
+          INSTALLER_PATH="$installer" \
+          SIG_PATH="${installer}.sig" \
+          NOTES_FILE="artifacts/release-notes.md" \
+          node scripts/make-updater-manifest.mjs artifacts/latest.json
+          cat artifacts/latest.json
+
       - name: Attach Windows build to GitHub Release (tags)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -74,10 +110,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          NOTES="Harmonia ${TAG} for Windows x64. Includes the NSIS installer and a portable executable. Requires your own Spotify Soloist build and API key, plus a Harmonia backend."
+          NOTES=$(cat artifacts/release-notes.md)
           attempt=0
           until gh release view "$TAG" >/dev/null 2>&1; do
-            if gh release create "$TAG" --title "Harmonia ${TAG}" --notes "$NOTES" --prerelease; then
+            if gh release create "$TAG" --title "Harmonia ${TAG}" --notes "$NOTES"; then
               break
             fi
             attempt=$((attempt + 1))
@@ -88,4 +124,4 @@ jobs:
             fi
             sleep 5
           done
-          gh release upload "$TAG" artifacts/*.exe Harmonia-windows-portable.zip --clobber
+          gh release upload "$TAG" artifacts/*.exe artifacts/*.sig artifacts/latest.json Harmonia-windows-portable.zip --clobber

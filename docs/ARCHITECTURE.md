@@ -94,8 +94,14 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
   It receives the system mix (including Soloist) as float samples.
 - Samples feed a 2048-point Hann-windowed FFT. `harmonia-audio` outputs 64
   log-spaced bands, a 128-point waveform, RMS, peak, beat flag and energy.
-- Frames are throttled to ~30 fps and emitted over Tauri events only while the
+- Frames are throttled to ~30 fps and emitted over Tauri events while the local
   UI has enabled the visualiser. The canvas interpolates at display refresh.
+- Capture also runs while an iPhone watcher is active, even if the desktop
+  Stage is closed. Each frame is sent over the sync WebSocket as a compact
+  `visualizer_frame` (64 bands + 128 waveform values, no audio); the backend
+  relays it only to watcher connections of the same account and stores
+  nothing. When neither the desktop nor any watcher needs visuals, capture
+  stops.
 - Capture failure never stops playback. The UI shows "Visuals paused" with the
   reason and keeps all controls working.
 - No audio is recorded, stored or uploaded.
@@ -151,7 +157,34 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
 - Presence: in-memory map of account → device → live connection. DB stores
   devices; `online` is computed from live connections. On connect/disconnect
   the hub broadcasts `device_online`; on pairing/revocation it broadcasts
-  `devices_changed`.
+  `devices_changed`. Revoking a device closes its live sockets, removes any
+  visualizer watcher registration and forces the other clients to refresh
+  their device list; a desktop that finds its own device missing clears its
+  local session instead of staying in a ghost signed-in state.
+- Visualizer relay: watchers are tracked per account and connection in memory.
+  `visualizer_watch` toggles a watcher; aggregate changes are announced with
+  `visualizer_watch_state` so the PC starts or stops capture. The desktop only
+  captures/relays for a watcher while it owns playback, and when playback moves
+  the new owner is told to start; the phone accepts frames only from the
+  playback owner recorded in its current snapshot, so a second signed-in PC
+  cannot inject frames. The phone only asks while Now Playing is visible, the
+  app is active and the PC owns a playing track.
+
+### Client updates
+- The Windows app uses the official Tauri v2 updater. Releases are signed with
+  a minisign key whose public half is in `tauri.conf.json`; the private key is
+  only in GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY` (and a local backup
+  outside the repository).
+- The desktop release workflow attaches `latest.json` plus the signed NSIS
+  installer and its `.sig` to a normal (non-prerelease) GitHub release at
+  `https://github.com/evictedclient/harmonia-music`. The app checks the manifest
+  shortly after start-up and every six hours, verifies the signature on
+  download, installs and relaunches automatically on Windows. Settings →
+  Account exposes manual check and install actions.
+- Sideloaded iOS builds cannot replace themselves. The iPhone app checks the
+  GitHub releases API for a newer version, then shows release notes and links
+  to the release page and `.ipa` download; the user reinstalls over the app
+  with SideStore, AltStore or Sideloadly and keeps local data.
 
 ### Handoff and independent mobile playback
 - The backend proxies `GET /v1/player/devices` and
@@ -227,8 +260,9 @@ the only persistent volume (`/data/harmonia.db`); backups are a file copy.
 
 1. Full Spotify tracks cannot stream inside Harmonia on iOS; the official
    Spotify app plays them under Harmonia's Connect control.
-2. iOS cannot capture the official Spotify app's audio, so live FFT visuals
-   on iOS run for local files; Spotify playback shows an ambient visual.
+2. iOS cannot capture the official Spotify app's audio. Local files show live
+   on-device FFT; PC-owned playback mirrors the PC's relayed live frames;
+   Spotify playback owned by the iPhone itself stays an ambient visual.
 3. Soloist has no queue removal or arbitrary queue jump; Harmonia offers add
    to queue, skip and play-uri (track selection).
 4. Windows visualisation captures the default output mix, not only Soloist.

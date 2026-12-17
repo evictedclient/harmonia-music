@@ -2,6 +2,15 @@ import Foundation
 
 // MARK: - Helpers
 
+enum HarmoniaAppVersion {
+    /// Marketing version from Info.plist, with a fallback for previews/tests.
+    static let string: String = {
+        let raw = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "0.2.0" : trimmed
+    }()
+}
+
 func harmoniaNowMs() -> Int64 {
     Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
 }
@@ -498,6 +507,38 @@ struct HistoryAppend: Codable, Equatable {
     let played_at: Int64
 }
 
+// MARK: - Visualizer relay
+
+/// Spectrum frame relayed from another signed-in device over the sync socket.
+/// Matches the backend `VisualizerFrame` wire model (bands 64, waveform 128).
+struct VisualizerFrame: Codable, Equatable {
+    var bands: [Float]
+    var waveform: [Float]
+    var rms: Float
+    var peak: Float
+    var energy: Float
+    var beat: Bool
+    var sample_rate: UInt32
+
+    private enum CodingKeys: String, CodingKey {
+        case bands, waveform, rms, peak, energy, beat
+        case sample_rate
+    }
+
+    func asSpectrumFrame() -> SpectrumFrame {
+        SpectrumFrame(
+            bands: bands,
+            waveform: waveform,
+            rms: rms,
+            peak: peak,
+            energy: energy,
+            beat: beat,
+            sampleRate: Double(sample_rate),
+            serial: 0
+        )
+    }
+}
+
 // MARK: - WebSocket server messages
 
 struct HelloMessage: Equatable {
@@ -529,6 +570,8 @@ enum ServerMessage: Equatable {
     case devicePaired(DeviceSummary)
     case deviceOnline(deviceId: String, online: Bool)
     case historyStored(id: String, playedAt: Int64)
+    case visualizerFrame(fromDeviceId: String, fromDeviceName: String, frame: VisualizerFrame, sentAtMs: Int64)
+    case visualizerWatchState(active: Bool)
     case error(code: String, message: String)
     case unknown(String)
 
@@ -597,6 +640,16 @@ enum ServerMessage: Equatable {
             return .deviceOnline(deviceId: envelope.device_id ?? "", online: envelope.online ?? false)
         case "history_stored":
             return .historyStored(id: envelope.id ?? "", playedAt: envelope.played_at ?? 0)
+        case "visualizer_frame":
+            guard let frame = envelope.frame else { return .unknown("malformed_visualizer_frame") }
+            return .visualizerFrame(
+                fromDeviceId: envelope.from_device_id ?? "",
+                fromDeviceName: envelope.from_device_name ?? "Another device",
+                frame: frame,
+                sentAtMs: envelope.sent_at_ms ?? 0
+            )
+        case "visualizer_watch_state":
+            return .visualizerWatchState(active: envelope.active ?? false)
         case "error":
             return .error(code: envelope.code ?? "error", message: envelope.message ?? "Request failed.")
         default:
@@ -632,6 +685,9 @@ private struct ServerEnvelope: Decodable {
     let online: Bool?
     let id: String?
     let played_at: Int64?
+    let frame: VisualizerFrame?
+    let sent_at_ms: Int64?
+    let active: Bool?
     let code: String?
     let message: String?
 }
@@ -646,6 +702,7 @@ enum ClientMessage {
     case commandResult(commandId: String, ok: Bool, error: String?)
     case settingsUpdate(HarmoniaSettings)
     case historyAppend(HistoryAppend)
+    case visualizerWatch(active: Bool)
 
     func encoded() throws -> Data {
         var object: [String: Any]
@@ -674,6 +731,8 @@ enum ClientMessage {
             object = ["type": "settings_update", "settings": try Self.jsonObject(settings)]
         case .historyAppend(let entry):
             object = ["type": "history_append", "entry": try Self.jsonObject(entry)]
+        case .visualizerWatch(let active):
+            object = ["type": "visualizer_watch", "active": active]
         }
         return try JSONSerialization.data(withJSONObject: object, options: [])
     }

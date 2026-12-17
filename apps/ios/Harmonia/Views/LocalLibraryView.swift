@@ -73,7 +73,6 @@ struct LocalLibraryView: View {
                 smoothing: model.settings.visualizer.smoothing,
                 mirror: model.settings.visualizer.mirror,
                 frame: model.localPlayer.isActive ? model.localPlayer.spectrum : nil,
-                isPlaying: model.localPlayer.isPlaying,
                 reduceMotion: reduceMotion
             )
             .frame(height: 160)

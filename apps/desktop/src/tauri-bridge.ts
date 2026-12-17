@@ -32,6 +32,7 @@ import type {
   SoloistConfigInput,
   SoloistStatus,
   TokenPair,
+  UpdateInfo,
 } from "./types";
 import { normalizeError } from "./utils";
 
@@ -178,9 +179,14 @@ export class TauriBridge implements Bridge {
   visualizerSetActive(active: boolean): Promise<AudioStatus> {
     return call("visualizer_set_active", { active });
   }
-  /** Optional extension: unlink another device. Falls back gracefully in App if the host lacks it. */
   unlinkDevice(deviceId: string): Promise<void> {
     return call("device_unlink", { device_id: deviceId });
+  }
+  updateCheck(): Promise<UpdateInfo> {
+    return call("update_check");
+  }
+  updateInstall(): Promise<void> {
+    return call("update_install");
   }
   async on<T>(event: HarmoniaEventName, handler: (payload: T) => void): Promise<() => void> {
     const unlisten = await listen<T>(event, (e) => handler(e.payload));

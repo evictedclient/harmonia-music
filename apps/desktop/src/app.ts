@@ -38,6 +38,7 @@ import type {
   SpectrumFrame,
   ToastItem,
   Track,
+  UpdateInfo,
   VisualizerMode,
   VisualizerPalette,
 } from "./types";
@@ -62,10 +63,6 @@ export interface LoadState {
 }
 
 export type { ConfirmState } from "./types";
-
-interface BridgeWithUnlink extends Bridge {
-  unlinkDevice?: (id: string) => Promise<void>;
-}
 
 const LOAD_IDLE: LoadState = { loading: false, error: null };
 const SOLOIST_DOCS = "https://developer.spotify.com/documentation/soloist";
@@ -109,7 +106,7 @@ function snapshotShape(s: PlaybackSnapshot | null): string {
 
 export class App {
   bridge!: Bridge;
-  version = "0.1.0";
+  version = "0.2.0";
   auth!: AuthState;
   settings!: HarmoniaSettings;
   soloist!: SoloistStatus;
@@ -170,6 +167,9 @@ export class App {
   pairingBusy = false;
   pairingError: string | null = null;
   unlinkBusyId: string | null = null;
+  updateInfo: UpdateInfo | null = null;
+  updateChecking = false;
+  updateInstalling = false;
   handoffBusyId: string | null = null;
   soloistSaving = false;
   signingIn = false;
@@ -1830,22 +1830,55 @@ export class App {
       await this.logout();
       return;
     }
-    const ext = this.bridge as BridgeWithUnlink;
-    if (typeof ext.unlinkDevice !== "function") {
-      this.toast("warn", "Unlinking other devices needs a host update. Sign out on that device instead.");
-      return;
-    }
     this.unlinkBusyId = id;
     if (this.devicesOpen) this.renderModalHost();
     try {
-      await ext.unlinkDevice(id);
+      await this.bridge.unlinkDevice(id);
       this.devices = this.devices.filter((d) => d.id !== id);
-      this.toast("success", `${dev.name} unlinked.`);
+      this.toast("success", `${dev.name} disconnected.`);
     } catch (error) {
       this.toast("error", normalizeError(error).message);
     } finally {
       this.unlinkBusyId = null;
       if (this.devicesOpen) this.renderModalHost();
+    }
+  }
+
+  async checkForUpdates(manual = true): Promise<void> {
+    if (this.updateChecking || this.updateInstalling) return;
+    this.updateChecking = true;
+    if (this.settingsOpen && this.settingsTab === "account") this.renderModalHost();
+    try {
+      const info = await this.bridge.updateCheck();
+      this.updateInfo = info;
+      if (manual) {
+        if (info.available) {
+          this.toast("info", `Harmonia ${info.version ?? "update"} is available.`);
+        } else {
+          this.toast("success", "Harmonia is up to date.");
+        }
+      }
+    } catch (error) {
+      if (manual) this.toast("error", normalizeError(error).message);
+    } finally {
+      this.updateChecking = false;
+      if (this.settingsOpen && this.settingsTab === "account") this.renderModalHost();
+    }
+  }
+
+  async installUpdate(): Promise<void> {
+    if (this.updateInstalling || this.updateChecking) return;
+    this.updateInstalling = true;
+    if (this.settingsOpen && this.settingsTab === "account") this.renderModalHost();
+    try {
+      this.toast("info", `Installing Harmonia ${this.updateInfo?.version ?? "update"}…`);
+      await this.bridge.updateInstall();
+      if (this.settingsOpen && this.settingsTab === "account") this.renderModalHost();
+    } catch (error) {
+      this.toast("error", normalizeError(error).message);
+    } finally {
+      this.updateInstalling = false;
+      if (this.settingsOpen && this.settingsTab === "account") this.renderModalHost();
     }
   }
 
@@ -2714,9 +2747,31 @@ export class App {
         const id = ds.id ?? "";
         const dev = this.devices.find((d) => d.id === id);
         if (!dev) break;
-        this.confirm("Unlink this device?", `${dev.name} will be signed out and will need a new pairing code to reconnect.`, "Unlink", () => this.unlinkDevice(id), { danger: true, cancelLabel: "Keep linked" });
+        if (dev.is_current || dev.id === this.localDeviceId) {
+          this.confirm(
+            "Sign out this PC?",
+            "This PC will be signed out immediately and will need a new pairing code to reconnect. Soloist is not changed.",
+            "Sign out this PC",
+            () => this.logout(),
+            { danger: true, cancelLabel: "Keep connected" },
+          );
+          break;
+        }
+        this.confirm(
+          "Disconnect this device?",
+          `${dev.name} will be signed out immediately and will need a new QR code to reconnect.`,
+          "Disconnect",
+          () => this.unlinkDevice(id),
+          { danger: true, cancelLabel: "Keep connected" },
+        );
         break;
       }
+      case "update:check":
+        await this.checkForUpdates(true);
+        break;
+      case "update:install":
+        await this.installUpdate();
+        break;
       case "soloist:pick":
         await this.pickSoloistBinary();
         break;
@@ -2743,7 +2798,7 @@ export class App {
         }, { danger: true, cancelLabel: "Keep history" });
         break;
       case "auth:logout":
-        this.confirm("Sign out of Harmonia?", "This device will stop syncing and lose access to your library until you sign in again. Soloist is not changed.", "Sign out", () => this.logout(), { danger: false, cancelLabel: "Stay signed in" });
+        this.confirm("Sign out this PC?", "This PC will be signed out immediately and lose access to your library until you pair it again. Soloist is not changed.", "Sign out this PC", () => this.logout(), { danger: true, cancelLabel: "Keep connected" });
         break;
       case "confirm:accept": {
         const cb = this.confirmState?.onConfirm;

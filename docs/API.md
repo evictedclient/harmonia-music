@@ -187,7 +187,9 @@ Server clamps with `HarmoniaSettings::sanitized()` before storing.
 Every frame is a JSON text frame shaped by `ClientMessage` / `ServerMessage`
 in `harmonia-protocol/src/ws.rs`. Maximum frame 128 KiB. Unknown message types
 receive `error {code:"bad_request"}`; the connection stays open. Message flood
-limit: 120 messages / 10 s per connection (then close `1008`).
+limit: 120 messages / 10 s per connection (then close `1008`). Visualizer
+frames have a separate drop-only cap of 45 frames / s and do not count toward
+the general flood limit.
 
 ### Sequence
 
@@ -221,6 +223,8 @@ client                                  server
 {"type":"device_paired","device":{...}}
 {"type":"device_online","device_id":"...","online":true}
 {"type":"history_stored","id":"uuid","played_at":1789996300000}
+{"type":"visualizer_watch_state","active":true}
+{"type":"visualizer_frame","from_device_id":"pc-uuid","from_device_name":"Studio PC","sent_at_ms":1789996400000,"frame":{"bands":[0.12,...64],"waveform":[...128],"rms":0.2,"peak":0.6,"beat":false,"energy":0.31,"sample_rate":48000}}
 {"type":"error","code":"bad_request","message":"…"}
 ```
 
@@ -237,6 +241,8 @@ client                                  server
 {"type":"command_result","command_id":"c-1","ok":true,"error":null}
 {"type":"settings_update","settings":{...}}
 {"type":"history_append","entry":{"track":{...Track...},"played_at":1789996300000}}
+{"type":"visualizer_watch","active":true}
+{"type":"visualizer_frame","frame":{"bands":[...64 0..1 values...],"waveform":[...128 -1..1 values...],"rms":0.2,"peak":0.6,"beat":false,"energy":0.31,"sample_rate":48000}}
 ```
 
 Server rules:
@@ -252,6 +258,18 @@ Server rules:
 - On `history_append`: validate track fields (uri starts with `spotify:track:`
   or `local:`; title ≤ 300 chars), stamp owner from connection, store, reply
   `history_stored`. Do not broadcast the full entry (clients refetch REST).
+- On `visualizer_watch {active}`: register or remove this connection in the
+  account's watcher set. When the aggregate `any watcher active` value changes,
+  broadcast `visualizer_watch_state` to the account's other connections. A
+  new connection receives `visualizer_watch_state {active:true}` only if a
+  watcher is already active.
+- On `visualizer_frame {frame}`: validate exactly 64 finite `bands` in `0..=1`,
+  128 finite `waveform` values in `-1..=1`, finite `rms`/`peak`/`energy` in
+  `0..=1`, `sample_rate <= 192000`, and (if present) boolean `beat`. Relay as
+  `visualizer_frame` (with sender device id/name and `sent_at_ms` stamped by
+  the server) only to active watcher connections of the same account, never
+  back to the sender. Frames are drop-only above 45/s, are not stored, and
+  never include audio samples. Invalid frames get `bad_request`.
 - On `remote_command`: validate `command_id` 1..=64 chars. If no target, use
   the account's last playback owner; if none or target offline → send
   `command_ack {ok:false,error:"target_offline"}`. If target is the sender →
@@ -261,6 +279,10 @@ Server rules:
   `command_ack {ok:false,error:"command_timeout"}`.
 - On disconnect: broadcast `device_online {online:false}`. Pending commands
   targeting the disconnected device get `command_ack {ok:false,error:"target_offline"}`.
+  Remove the connection from the watcher set and broadcast updated
+  `visualizer_watch_state` if the aggregate changed. The same cleanup happens
+  when a socket closes because its device or access token was revoked, so a
+  disconnected client can never keep a laptop capturing audio.
 - `request_sync` → send `sync_state` to requester only.
 
 ### PlayerCommand wire shapes

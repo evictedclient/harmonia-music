@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
@@ -50,6 +51,7 @@ struct SettingsView: View {
                     appearanceSection
                     playbackSection
                     accountSection
+                    updatesSection
                     aboutSection
                 }
                 .padding(.horizontal, ThemeMetrics.screenPadding)
@@ -224,12 +226,78 @@ struct SettingsView: View {
         }
     }
 
+    private var updatesSection: some View {
+        settingsSection(title: "Updates") {
+            infoRow(title: "Current version", value: AppModel.appVersion)
+            infoRow(title: "Status", value: updateStatusText)
+            if let info = model.updateInfo {
+                if !info.notes.isEmpty {
+                    Text(info.notes)
+                        .font(HF.body(12))
+                        .foregroundColor(.fog)
+                        .lineSpacing(2.4)
+                        .lineLimit(8)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 2)
+                }
+                Button {
+                    openURL(info.releasePageURL)
+                } label: {
+                    Label("Open release page", systemImage: "arrow.up.right.square")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SecondaryButtonStyle(fullWidth: true))
+                if let ipaURL = info.ipaURL {
+                    Button {
+                        openURL(ipaURL)
+                    } label: {
+                        Label("Download IPA", systemImage: "square.and.arrow.down")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(SecondaryButtonStyle(fullWidth: true))
+                }
+            }
+            Button {
+                Task { await model.checkForUpdates() }
+            } label: {
+                HStack(spacing: 8) {
+                    if model.isCheckingForUpdates {
+                        ProgressView()
+                            .tint(.shell)
+                            .scaleEffect(0.8)
+                    }
+                    Text(model.isCheckingForUpdates ? "Checking…" : "Check for updates")
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(SecondaryButtonStyle(fullWidth: true))
+            .disabled(model.isCheckingForUpdates)
+            Text("Sideloaded iPhone apps cannot replace themselves. Download the new IPA and install it over this app with SideStore, AltStore or Sideloadly. Your files and settings stay on the iPhone. Free Apple IDs still need a refresh every 7 days.")
+                .font(HF.body(12))
+                .foregroundColor(.fog)
+                .lineSpacing(2.4)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 2)
+        }
+    }
+
+    private var updateStatusText: String {
+        if model.isCheckingForUpdates { return "Checking…" }
+        if let info = model.updateInfo { return "Update \(info.version) available" }
+        if let message = model.updateCheckMessage { return message }
+        return "Not checked"
+    }
+
+    private func openURL(_ url: URL) {
+        UIApplication.shared.open(url)
+    }
+
     private var aboutSection: some View {
         settingsSection(title: "About") {
-            infoRow(title: "Version", value: "0.1.0")
+            infoRow(title: "Version", value: AppModel.appVersion)
             infoRow(title: "Shared core", value: RustCore.coreVersion())
             infoRow(title: "Protocol", value: "v\(RustCore.protocolVersion())")
-            Text("Harmonia is an unofficial client and is not affiliated with Spotify. Spotify playback needs Premium and runs through the official Spotify app; iOS does not allow Harmonia to capture Spotify audio for live visuals. Soloist builds expire after 90 days.")
+            Text("Harmonia is an unofficial client and is not affiliated with Spotify. Spotify playback needs Premium and runs through the official Spotify app. iOS does not allow Harmonia to capture Spotify audio: local files show live FFT visuals and PC playback mirrors its live visuals from the desktop app. Soloist builds expire after 90 days.")
                 .font(HF.body(12))
                 .foregroundColor(.fog)
                 .lineSpacing(2.4)

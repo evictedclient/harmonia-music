@@ -22,6 +22,9 @@ struct SpectrumFrame: Equatable, Sendable {
     var energy: Float
     var beat: Bool
     var sampleRate: Double
+    /// Monotonic arrival counter so identical consecutive frames still count
+    /// as fresh data for the visualizer's live/stale check.
+    var serial: UInt64 = 0
 }
 
 /// Thin, safe wrappers over the C ABI in HarmoniaCore.h.
@@ -67,6 +70,7 @@ enum RustCore {
 /// Owns the Rust FFT analyser handle. Call `process` from one thread at a time.
 final class HarmoniaAnalyzer {
     private var handle: UnsafeMutableRawPointer?
+    private var frameSerial: UInt64 = 0
     let bandCount: Int
 
     init?(bands: Int = RustCore.bandCount, waveformPoints: Int = RustCore.waveformCount) {
@@ -104,6 +108,7 @@ final class HarmoniaAnalyzer {
             }
         }
         guard ok == 1 else { return nil }
+        frameSerial &+= 1
         return SpectrumFrame(
             bands: bands,
             waveform: waveform,
@@ -111,7 +116,8 @@ final class HarmoniaAnalyzer {
             peak: levels[1],
             energy: levels[2],
             beat: levels[3] > 0.5,
-            sampleRate: sampleRate
+            sampleRate: sampleRate,
+            serial: frameSerial
         )
     }
 }

@@ -31,7 +31,7 @@ final class SyncSocket {
 
         var request = URLRequest(url: url)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("Harmonia-iOS/0.1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("Harmonia-iOS/\(HarmoniaAppVersion.string)", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 30
 
         let task = session.webSocketTask(with: request)

@@ -94,9 +94,22 @@ arriving. When capture is unavailable, visuals pause with a plain reason and
 playback continues normally. When nothing is playing, a quiet ambient state
 runs; it is not presented as live data.
 
+**iPhone mirrors the PC stage.** While the PC owns a playing track, open Now
+Playing on the iPhone and the desktop sends the same 64-band/128-waveform
+frames over the sync WebSocket; the iPhone runs the same renderer, so mode,
+palette, smoothing, mirror and motion match the PC. Only compact spectrum
+numbers travel, never audio, and the backend relays them only to your signed-in
+devices without storing them. The phone asks for frames only while Now Playing
+is open, the app is active and the PC owns a playing track. The iPhone source
+badge reads **Live from <PC name>**, or **Waiting for PC visuals** if frames
+stop. Only the PC that owns playback captures and relays frames; another
+signed-in PC does not send its own audio to the phone. When the iPhone itself plays Spotify in the official app, iOS forbids
+capture, so that case stays ambient; local files use live on-device FFT.
+
 To reduce CPU use, Harmonia stops capture when you disable the stage and no
-canvas is visible, and pauses drawing while the window is hidden. Reduced
-Motion (`prefers-reduced-motion` or Settings → Appearance) calms the motion.
+remote watcher is active, and pauses drawing while the window is hidden.
+Reduced Motion (`prefers-reduced-motion` or Settings → Appearance) calms the
+motion.
 
 ## Soloist
 
@@ -130,9 +143,12 @@ Motion (`prefers-reduced-motion` or Settings → Appearance) calms the motion.
   shuffle, repeat, add to queue and choosing a track send remote commands over
   the backend WebSocket. Commands are acknowledged or reported as failed; a
   failed command shows a toast.
-- **Unlink** any device from Devices. It is signed out immediately and its
-  tokens are revoked. You cannot unlink the device you are currently using
-  from that list; use Sign out instead.
+- **Disconnect** any other device from Devices on either the desktop or the
+iPhone. Every device row has a visible button ("Disconnect" on other devices,
+"Sign out this PC" / "Sign out this iPhone" on the current one) with a
+confirmation dialog. Disconnecting revokes the device's tokens immediately,
+closes its WebSocket, and makes it sign out instead of pretending to stay
+connected. A disconnected phone or PC needs a new QR code to reconnect.
 
 ## Independent playback on the phone
 
@@ -150,11 +166,12 @@ There are two ways to listen without the PC:
    without Spotify.
 
 iOS does not permit apps to capture the audio of another app. Visuals for
-Spotify playback on the phone are therefore an ambient timing-driven mode,
-labelled "Ambient visual" in the app. The phone cannot stream full Spotify
-tracks inside Harmonia itself; Spotify shut down third-party mobile streaming
-SDKs in 2022. Harmonia uses the official app + Connect instead of pretending
-otherwise.
+Spotify playback owned by the phone are therefore an ambient timing-driven
+mode, labelled "Ambient visual" in the app. When the PC owns playback, the
+phone mirrors the PC's live visuals instead (see above). The phone cannot
+stream full Spotify tracks inside Harmonia itself; Spotify shut down third-party
+mobile streaming SDKs in 2022. Harmonia uses the official app + Connect instead
+of pretending otherwise.
 
 ### Handoff
 
@@ -178,6 +195,21 @@ Spotify Connect performs the handoff:
 - **Account** shows the backend, this device and linked count. Sign out
   revokes the session on the server and removes tokens from Credential
   Manager.
+
+## Updates
+
+- **Windows app:** Harmonia checks for updates shortly after start-up and
+every six hours, then downloads, verifies the signature and installs a newer
+release automatically, reopening the app. You can also use **Check for
+updates** in Settings → Account; when an update is found, **Install and
+restart** runs it immediately. Releases before v0.2.0 do not have the updater
+built in, so a one-time manual install of v0.2.0 or later is needed.
+- **iPhone app:** Settings → Updates shows the installed version and checks
+GitHub for a newer release automatically after sign-in and on demand. iOS
+cannot replace a sideloaded app by itself, so an available update shows its
+release notes with **Open release page** and **Download IPA** buttons; install
+the new IPA over the existing app with SideStore, AltStore or Sideloadly
+(same Apple ID and bundle ID keeps your local files and settings).
 
 ## Offline behaviour
 

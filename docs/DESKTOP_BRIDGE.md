@@ -123,7 +123,9 @@ interface ToastPayload {
 | `history_list` | `{ limit?: number, offset?: number }` | `HistoryPage` |
 | `history_clear` | `{}` | `void` |
 | `settings_update` | `{ settings: HarmoniaSettings }` | `HarmoniaSettings` (sanitized, saved locally, sent to backend WS if connected) |
-| `visualizer_set_active` | `{ active: boolean }` | `AudioStatus` |
+| `visualizer_set_active` | `{ active: boolean }` | `AudioStatus` (capture stays on while any remote watcher is active) |
+| `update_check` | `{}` | `UpdateInfo` (`current_version`, `available`, `version`, `notes`, `date`) |
+| `update_install` | `{}` | `void`; downloads, verifies and installs a newer signed release, then exits/relaunches (Windows) |
 
 ### `player_command` routing
 
@@ -155,6 +157,18 @@ When a remote command is acknowledged (`command_ack`), emit
 - `settings_update` persists immediately even when offline; when the WS
   reconnects, it publishes the local settings document (so offline edits win
   on reconnect).
+- A remote iOS watcher (`visualizer_watch` over the sync WebSocket) also
+  triggers loopback capture even when the desktop Stage is closed, but only
+  while this PC is the playback owner; the audio loop forwards compact
+  64-band/128-waveform frames back as `visualizer_frame` only while a watcher
+  is active or the local canvas needs frames.
+- If `devices_changed` no longer includes this desktop's own device id (it was
+  disconnected from another device), the host clears its session, stops
+  capture/WS and emits `auth://changed` with a plain notice. A backend WS HTTP
+  401 triggers the normal refresh/clear path.
+- `update_check` and the background loop use `tauri-plugin-updater`; failure
+  is logged and retried silently in the background, while manual checks return
+  `update_check_failed`/`update_failed` errors for toasts.
 
 ## Events (Rust → UI)
 
@@ -172,7 +186,7 @@ Listen with `listen<T>(event, handler)` from `@tauri-apps/api/event`.
 | `sync://status` | `{ online: boolean, message: string | null }` | WS connect/disconnect/reconnect; UI may also rely on auth.changed/bootstrapping |
 | `visualizer://frame` | `SpectrumFrame` | ~30 fps only while active capture exists |
 | `audio://status` | `AudioStatus` | capture started/stopped/failed |
-| `toast://message` | `ToastPayload` | background notices: "iPhone linked", Soloist expired, handoff complete, command failed |
+| `toast://message` | `ToastPayload` | background notices: "iPhone linked", Soloist expired, handoff complete, command failed, update installing/failed |
 | `history://changed` | `{}` | a track start was appended locally; UI refreshes history if visible |
 
 `SpectrumFrame`: `{ bands: number[64], waveform: number[128], rms: number,
@@ -214,6 +228,8 @@ export interface Bridge {
   historyClear(): Promise<void>;
   settingsUpdate(settings: HarmoniaSettings): Promise<HarmoniaSettings>;
   visualizerSetActive(active: boolean): Promise<AudioStatus>;
+  updateCheck(): Promise<UpdateInfo>;
+  updateInstall(): Promise<void>;
   on<T>(event: HarmoniaEventName, handler: (payload: T) => void): Promise<() => void>;
 }
 ```
