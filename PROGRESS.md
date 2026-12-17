@@ -12,9 +12,10 @@ Updated: 2026-12-17
   `rustls-tls-webpki-roots` (`apps/desktop/src-tauri/Cargo.toml`); the backend
   protocol is unchanged.
 - Devices modal fix: the pairing panel kept showing "<phone> linked." after
-  that phone was disconnected. `pairingClaimed` now clears when
-  `devices://changed` no longer contains a device with that name and when this
-  PC disconnects it.
+  that phone was disconnected. `pairingClaimed` now stores the claimed device
+  id and clears when `devices://changed` no longer contains that id (including
+  when this PC disconnects it), so a second device with the same name cannot
+  keep the panel stuck.
 - Version bumped to 0.2.1 across Cargo workspace/lockfile, desktop
   package/lockfile, `tauri.conf.json`, UI defaults/fixtures and iOS
   `project.yml` (build 3).
@@ -33,8 +34,8 @@ Updated: 2026-12-17
 - Checks: `cargo test --locked --workspace --exclude harmonia-desktop` passed,
   `cargo check --locked -p harmonia-desktop` passed, desktop `npm run build`
   passed, and a local signed `npm run tauri build` produced
-  `Harmonia_0.2.1_x64-setup.exe` (5,142,106 bytes, SHA-256
-  `7cbff550ec7082aa5ad3d3cbad6e34773ee39d799bcb8f63384aeeb5c78bde1e`) and
+  `Harmonia_0.2.1_x64-setup.exe` (5,142,324 bytes, SHA-256
+  `dca9d26d5a58f30e7f3a7cd171a93d9fc6ffb5cbebf80c21145a1ee0e2a9bd14`) and
   its `.sig` (436 bytes).
 
 ## Release v0.2.0

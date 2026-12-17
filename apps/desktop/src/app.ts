@@ -163,7 +163,7 @@ export class App {
   contextMenu: ContextMenuState | null = null;
   railMobileOpen = false;
   pairing: PairingSession | null = null;
-  pairingClaimed: string | null = null;
+  pairingClaimed: { id: string; name: string } | null = null;
   pairingBusy = false;
   pairingError: string | null = null;
   unlinkBusyId: string | null = null;
@@ -279,7 +279,7 @@ export class App {
     await on<AuthState>("auth://changed", (auth) => this.handleAuthChanged(auth));
     await on<DeviceSummary>("pairing://claimed", (device) => {
       this.pairing = null;
-      this.pairingClaimed = device.name;
+      this.pairingClaimed = { id: device.id, name: device.name };
       this.pairingError = null;
       if (this.devicesOpen) this.renderModalHost();
     });
@@ -293,9 +293,7 @@ export class App {
     });
     await on<DeviceSummary[]>("devices://changed", (devices) => {
       this.devices = devices;
-      if (this.pairingClaimed && !devices.some((d) => d.name === this.pairingClaimed)) {
-        this.pairingClaimed = null;
-      }
+      this.syncPairingClaimed(devices);
       if (this.devicesOpen && !this.confirmState) this.renderModalHost();
     });
     await on<HarmoniaSettings>("settings://changed", (settings) => {
@@ -1826,6 +1824,13 @@ export class App {
     }
   }
 
+  private syncPairingClaimed(devices: DeviceSummary[]): void {
+    const claimed = this.pairingClaimed;
+    if (claimed && !devices.some((d) => d.id === claimed.id)) {
+      this.pairingClaimed = null;
+    }
+  }
+
   async unlinkDevice(id: string): Promise<void> {
     const dev = this.devices.find((d) => d.id === id) ?? this.auth.device;
     if (!dev) return;
@@ -1838,9 +1843,7 @@ export class App {
     try {
       await this.bridge.unlinkDevice(id);
       this.devices = this.devices.filter((d) => d.id !== id);
-      if (this.pairingClaimed === dev.name && !this.devices.some((d) => d.name === dev.name)) {
-        this.pairingClaimed = null;
-      }
+      this.syncPairingClaimed(this.devices);
       this.toast("success", `${dev.name} disconnected.`);
     } catch (error) {
       this.toast("error", normalizeError(error).message);

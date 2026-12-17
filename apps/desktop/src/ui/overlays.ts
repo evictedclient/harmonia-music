@@ -436,7 +436,7 @@ function pairingPanel(app: App): string {
   if (app.pairingClaimed && !app.pairing) {
     return `<div class="pairing-success">
       <span class="success-ring">${icon("check", "", 30)}</span>
-      <h3>${esc(app.pairingClaimed)} linked.</h3>
+      <h3>${esc(app.pairingClaimed.name)} linked.</h3>
       <p>It can now control this PC and hand playback over. The code above was single-use.</p>
       <button type="button" class="btn btn-secondary" data-action="pairing:create">${icon("qr", "", 16)} Link another phone</button>
     </div>`;
