@@ -73,18 +73,10 @@ jobs:
           fi
           ls -lh artifacts
 
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: harmonia-windows
-          path: artifacts/*
-          retention-days: 90
-          if-no-files-found: error
-
       - name: Create portable zip
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
-        run: Compress-Archive -Path artifacts/Harmonia.exe -DestinationPath Harmonia-windows-portable.zip -Force
+        run: Compress-Archive -Path artifacts/Harmonia.exe -DestinationPath artifacts/Harmonia-windows-portable.zip -Force
 
       - name: Generate updater manifest
         if: startsWith(github.ref, 'refs/tags/v')
@@ -101,6 +93,14 @@ jobs:
           NOTES_FILE="artifacts/release-notes.md" \
           node scripts/make-updater-manifest.mjs artifacts/latest.json
           cat artifacts/latest.json
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: harmonia-windows
+          path: artifacts/*
+          retention-days: 90
+          if-no-files-found: error
 
       - name: Attach Windows build to GitHub Release (tags)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -124,4 +124,13 @@ jobs:
             fi
             sleep 5
           done
-          gh release upload "$TAG" artifacts/*.exe artifacts/*.sig artifacts/latest.json Harmonia-windows-portable.zip --clobber
+          gh release upload "$TAG" artifacts/*.exe artifacts/*.sig artifacts/latest.json artifacts/Harmonia-windows-portable.zip --clobber
+          BODY=$(cat <<EOF
+          Harmonia ${TAG} for Windows x64 and iPhone.
+
+          **Windows desktop (x64):** Run Harmonia_${TAG#v}_x64-setup.exe, or use Harmonia-windows-portable.zip. The desktop app checks latest.json after 8 seconds and every 6 hours, installs updates automatically and restarts; Settings → Account also has Check for updates. Installs older than v0.2.0 need one manual v0.2.0 install before auto-update works. Requires your own Spotify Soloist build and API key, plus a Harmonia backend.
+
+          **iPhone (unsigned sideloadable IPA):** Compiled with no Apple account. Sign on your device with SideStore, AltStore or Sideloadly and your own Apple ID. Free Apple IDs expire after 7 days. Settings → Updates checks GitHub releases and links to the IPA. See docs/SIDELOADING.md.
+          EOF
+          )
+          gh release edit "$TAG" --title "Harmonia ${TAG}" --notes "$BODY"
