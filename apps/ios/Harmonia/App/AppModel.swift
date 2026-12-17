@@ -1,0 +1,1264 @@
+import AuthenticationServices
+import Combine
+import Foundation
+import UIKit
+
+enum ToastLevel {
+    case info, success, warn, error
+}
+
+struct ToastMessage: Identifiable, Equatable {
+    let id = UUID()
+    let level: ToastLevel
+    let text: String
+}
+
+enum ActiveRoute {
+    case local
+    case connect(ConnectDevice)
+    case remote
+    case none
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    let api: APIClient
+    let socket: SyncSocket
+    let localPlayer: LocalAudioPlayer
+    private let store: SessionStore
+
+    @Published var baseURL: String
+    @Published var session: TokenPair? {
+        didSet {
+            if session == nil, connectTarget != nil {
+                connectTarget = nil
+            }
+        }
+    }
+    @Published var me: MeResponse?
+    @Published var devices: [DeviceSummary] = []
+    @Published var wsConnected: Bool = false
+    @Published var settings: HarmoniaSettings
+    @Published var playback: PlaybackSnapshot? = nil
+    @Published var connectDevices: [ConnectDevice] = []
+    @Published var connectTarget: ConnectDevice? = nil
+    @Published var likedURIs: Set<String> = []
+    @Published var toast: ToastMessage? = nil
+    @Published var authError: String? = nil
+    @Published var isSigningIn: Bool = false
+    @Published var didBootstrap: Bool = false
+    @Published var historyRefreshToken: Int = 0
+
+    private var cancellables = Set<AnyCancellable>()
+    private var settingsUpdatedAt: Int64 = 0
+    private var pendingSettingsPublish = false
+    private var settingsPublishTask: Task<Void, Never>? = nil
+    private var reconnectAttempt = 0
+    private var reconnectTask: Task<Void, Never>? = nil
+    private var phonePollTask: Task<Void, Never>? = nil
+    private var toastTask: Task<Void, Never>? = nil
+    private var authContext: WebAuthContext? = nil
+    private var didRestoreOwnership = false
+    private var lastPhoneTrackURI: String? = nil
+    private var lastServerRevision: UInt64 = 0
+    private var phoneUpcoming: [QueueEntry] = []
+    private var serverClockOffsetMs: Int64 = 0
+
+    init(store: SessionStore = .shared) {
+        self.store = store
+        self.api = APIClient(store: store)
+        self.socket = SyncSocket()
+        self.localPlayer = LocalAudioPlayer()
+        self.baseURL = store.baseURL
+        let savedTokens = store.loadTokens()
+        self.session = savedTokens
+        if let savedTokens {
+            self.me = MeResponse(
+                account: savedTokens.account,
+                spotify: savedTokens.spotify,
+                devices: [savedTokens.device],
+                current_device_id: savedTokens.device.id,
+                server_time: savedTokens.server_time
+            )
+            self.devices = [savedTokens.device]
+        }
+        let cached = (store.loadSettings() ?? HarmoniaSettings()).sanitized()
+        self.settings = cached
+
+        localPlayer.onStateChange = { [weak self] in
+            self?.handleLocalPlayerChange()
+        }
+        localPlayer.onTrackStarted = { [weak self] track in
+            self?.handleLocalTrackStarted(track)
+        }
+        socket.onMessage = { [weak self] message in
+            self?.handleServerMessage(message)
+        }
+        socket.onStateChange = { [weak self] connected in
+            self?.handleSocketState(connected)
+        }
+        localPlayer.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+
+        Task { [weak self] in
+            guard let self else { return }
+            await self.api.setAuthFailureHandler {
+                Task { @MainActor [weak self] in
+                    self?.handleSessionExpired()
+                }
+            }
+        }
+    }
+
+    // MARK: - Computed state
+
+    var myDeviceId: String? {
+        session?.device.id ?? me?.current_device_id
+    }
+
+    var myDeviceName: String {
+        session?.device.name ?? "This iPhone"
+    }
+
+    var accountName: String {
+        me?.account.display_name ?? session?.account.display_name ?? "Listener"
+    }
+
+    var spotifyProfile: SpotifyProfile? {
+        me?.spotify ?? session?.spotify
+    }
+
+    var isSignedIn: Bool { session != nil }
+
+    var currentTrack: Track? {
+        playback?.track
+    }
+
+    var isPlaying: Bool {
+        if localPlayer.isActive { return localPlayer.isPlaying }
+        return playback?.isPlaying ?? false
+    }
+
+    var currentShuffle: Bool {
+        localPlayer.isActive ? localPlayer.shuffle : (playback?.shuffle ?? false)
+    }
+
+    var currentRepeat: RepeatMode {
+        localPlayer.isActive ? localPlayer.repeatMode : (playback?.repeat ?? .off)
+    }
+
+    var currentVolumePercent: Int {
+        if localPlayer.isActive { return Int((localPlayer.volume * 100.0).rounded()) }
+        return playback?.volume ?? connectTarget?.volume_percent ?? 60
+    }
+
+    var activeRoute: ActiveRoute {
+        if localPlayer.isActive { return .local }
+        if let target = connectTarget { return .connect(target) }
+        if let owner = playback?.owner_device_id, let myId = myDeviceId, !owner.isEmpty, owner != myId {
+            return .remote
+        }
+        return .none
+    }
+
+    var ownerLabel: String {
+        if localPlayer.isActive { return "Local files" }
+        if let target = connectTarget { return target.name }
+        if let owner = playback?.owner_device_id, let myId = myDeviceId, !owner.isEmpty, owner != myId {
+            return playback?.owner_device_name ?? "Another device"
+        }
+        if let playback, !playback.owner_device_name.isEmpty {
+            return playback.owner_device_name
+        }
+        return "Nothing playing"
+    }
+
+    var isRemoteOwner: Bool {
+        guard !localPlayer.isActive, connectTarget == nil, let owner = playback?.owner_device_id, let myId = myDeviceId else { return false }
+        return !owner.isEmpty && owner != myId
+    }
+
+    var hasActivePlayback: Bool {
+        if localPlayer.isActive { return true }
+        return playback?.track != nil && playback?.status != .idle
+    }
+
+    func artworkData(for track: Track?) -> Data? {
+        guard let track, let local = localPlayer.currentTrack, local.asTrack().uri == track.uri else { return nil }
+        return local.artwork_data
+    }
+
+    func currentPositionMs() -> Double {
+        if localPlayer.isActive {
+            return localPlayer.currentPositionMs()
+        }
+        guard let snapshot = playback else { return 0 }
+        let duration = Double(snapshot.track?.duration_ms ?? 0)
+        let now = harmoniaNowMs() + serverClockOffsetMs
+        let elapsed = Double(max(0, now - snapshot.position.timestamp_ms)) * max(0, snapshot.position.speed)
+        let raw = Double(snapshot.position.position_ms) + elapsed
+        if duration > 0 {
+            return min(duration, max(0, raw))
+        }
+        return max(0, raw)
+    }
+
+    func currentDurationMs() -> Double {
+        if localPlayer.isActive { return Double(localPlayer.durationMs) }
+        return Double(playback?.track?.duration_ms ?? 0)
+    }
+
+    func progressFraction() -> Double {
+        let duration = currentDurationMs()
+        guard duration > 0 else { return 0 }
+        return min(1.0, max(0.0, currentPositionMs() / duration))
+    }
+
+    // MARK: - Launch & session
+
+    func onLaunch() async {
+        guard !didBootstrap else { return }
+        didBootstrap = true
+        if let normalized = APIClient.normalizeBaseURL(baseURL) {
+            baseURL = normalized
+            store.saveBaseURL(normalized)
+        }
+        guard session != nil else { return }
+        connectSocket()
+        await refreshMe()
+    }
+
+    func refreshMe() async {
+        guard session != nil else { return }
+        do {
+            let response = try await api.me()
+            me = response
+            session?.spotify = response.spotify
+            if let updated = session {
+                store.saveTokens(updated)
+            }
+            applyDevices(response.devices)
+        } catch {
+            // Offline is shown via the sync chip; a 401 is handled by the API
+            // client's single-flight refresh or auth failure callback.
+        }
+    }
+
+    func saveBaseURL(_ raw: String) -> Bool {
+        guard let normalized = APIClient.normalizeBaseURL(raw) else { return false }
+        baseURL = normalized
+        store.saveBaseURL(normalized)
+        if session != nil {
+            connectSocket()
+        }
+        return true
+    }
+
+    private func applyDevices(_ newDevices: [DeviceSummary]) {
+        let currentId = myDeviceId
+        devices = newDevices.map { device in
+            var copy = device
+            copy.is_current = device.id == currentId
+            return copy
+        }
+        me?.devices = devices
+    }
+
+    private func connectSocket() {
+        guard let current = session,
+              let url = APIClient.webSocketURL(baseURL: store.baseURL) else { return }
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        let expectedDeviceId = current.device.id
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let token = try await self.api.validAccessToken()
+                guard !Task.isCancelled, self.session?.device.id == expectedDeviceId else { return }
+                self.socket.connect(url: url, token: token)
+            } catch {
+                guard self.session != nil else { return }
+                self.scheduleReconnect()
+            }
+        }
+    }
+
+    private func scheduleReconnect() {
+        guard session != nil else { return }
+        reconnectTask?.cancel()
+        reconnectAttempt += 1
+        let exponent = Double(min(reconnectAttempt, 4))
+        let delaySeconds = min(30.0, pow(2.0, exponent))
+        reconnectTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000.0))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.session != nil else { return }
+            self.connectSocket()
+        }
+    }
+
+    private func handleSocketState(_ connected: Bool) {
+        wsConnected = connected
+        if connected {
+            reconnectAttempt = 0
+            reconnectTask?.cancel()
+            reconnectTask = nil
+            socket.send(.requestSync)
+            if pendingSettingsPublish {
+                socket.send(.settingsUpdate(settings))
+                pendingSettingsPublish = false
+            }
+        } else {
+            scheduleReconnect()
+        }
+    }
+
+    private func handleSessionExpired() {
+        guard session != nil, !isSigningIn else { return }
+        Task { [weak self] in
+            await self?.performSignOut(revoke: false, expired: true)
+        }
+    }
+
+    // MARK: - Pairing & sign-in
+
+    func signInWithPairing(link: PairingLink, deviceName: String) async throws {
+        guard let base = APIClient.normalizeBaseURL(link.url) else {
+            let error = APIError(code: "bad_link", message: "The pairing link has an invalid server address.")
+            authError = error.message
+            throw error
+        }
+        isSigningIn = true
+        authError = nil
+        defer { isSigningIn = false }
+        let trimmedName = String(deviceName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
+        let finalName = trimmedName.isEmpty ? "iPhone" : trimmedName
+        do {
+            let pair = try await api.claimPairing(baseURL: base, token: link.token, deviceName: finalName)
+            finishSignIn(pair: pair, baseURL: base)
+        } catch let error as APIError {
+            authError = error.message
+            throw error
+        } catch {
+            let apiError = APIError(code: "pairing_failed", message: "Could not link this iPhone.")
+            authError = apiError.message
+            throw apiError
+        }
+    }
+
+    func signInWithSpotify(baseURL raw: String) async throws {
+        guard let base = APIClient.normalizeBaseURL(raw) else {
+            let error = APIError(code: "bad_url", message: "Enter a valid server address, such as https://music.example.com.")
+            authError = error.message
+            throw error
+        }
+        isSigningIn = true
+        authError = nil
+        defer { isSigningIn = false }
+        do {
+            let start = try await api.startMobileAuth(baseURL: base, deviceName: deviceNameForSignIn())
+            guard let authURL = URL(string: start.auth_url) else {
+                throw APIError(code: "oauth_failed", message: "The backend returned an invalid sign-in address.")
+            }
+            let callbackURL = try await runWebAuth(authURL: authURL)
+            let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            if let oauthError = items.first(where: { $0.name == "error" })?.value, !oauthError.isEmpty {
+                throw APIError(code: "oauth_denied", message: "Spotify sign-in did not complete: \(oauthError).")
+            }
+            guard let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
+                throw APIError(code: "oauth_failed", message: "Spotify sign-in did not return a code.")
+            }
+            let returnedState = items.first(where: { $0.name == "state" })?.value ?? ""
+            guard returnedState == start.state else {
+                throw APIError(code: "oauth_state", message: "The sign-in response did not match this request. Try again.")
+            }
+            let pair = try await api.exchangeMobileAuth(baseURL: base, exchangeCode: code, deviceName: deviceNameForSignIn())
+            finishSignIn(pair: pair, baseURL: base)
+        } catch let error as APIError {
+            if error.code != "oauth_cancelled" {
+                authError = error.message
+            }
+            throw error
+        } catch {
+            let apiError = APIError(code: "oauth_failed", message: "Spotify sign-in was cancelled or did not complete.")
+            authError = apiError.message
+            throw apiError
+        }
+    }
+
+    func cancelPendingSignIn() {
+        authContext?.session?.cancel()
+    }
+
+    private func deviceNameForSignIn() -> String {
+        let raw = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? "iPhone" : String(raw.prefix(64))
+    }
+
+    private func runWebAuth(authURL: URL) async throws -> URL {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
+            let context = WebAuthContext()
+            self.authContext = context
+            let session = ASWebAuthenticationSession(
+                url: authURL,
+                callbackURLScheme: "harmonia"
+            ) { [weak self] callbackURL, error in
+                Task { @MainActor [weak self] in
+                    self?.authContext = nil
+                    if let callbackURL {
+                        continuation.resume(returning: callbackURL)
+                    } else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
+                        continuation.resume(throwing: APIError(code: "oauth_cancelled", message: "Sign-in was cancelled."))
+                    } else {
+                        continuation.resume(throwing: APIError(code: "oauth_failed", message: "Sign-in did not complete. Check the server address and try again."))
+                    }
+                }
+            }
+            session.presentationContextProvider = context
+            session.prefersEphemeralWebBrowserSession = false
+            context.session = session
+            if !session.start() {
+                self.authContext = nil
+                continuation.resume(throwing: APIError(code: "oauth_failed", message: "Could not open the sign-in page."))
+            }
+        }
+    }
+
+    private func finishSignIn(pair: TokenPair, baseURL base: String) {
+        let normalized = APIClient.normalizeBaseURL(base) ?? base
+        store.saveBaseURL(normalized)
+        self.baseURL = normalized
+        Task { [api] in await api.invalidateSession() }
+        store.saveTokens(pair)
+        session = pair
+        me = MeResponse(
+            account: pair.account,
+            spotify: pair.spotify,
+            devices: [pair.device],
+            current_device_id: pair.device.id,
+            server_time: pair.server_time
+        )
+        devices = [pair.device]
+        applyDevices([pair.device])
+        authError = nil
+        wsConnected = false
+        reconnectAttempt = 0
+        lastServerRevision = 0
+        didRestoreOwnership = false
+        connectTarget = nil
+        phoneUpcoming = []
+        lastPhoneTrackURI = nil
+        likedURIs = []
+        playback = nil
+        connectSocket()
+        Task { [weak self] in
+            guard let self else { return }
+            await self.refreshMe()
+            await self.refreshConnectDevices()
+        }
+    }
+
+    func signOut() async {
+        await performSignOut(revoke: true, expired: false)
+    }
+
+    private func performSignOut(revoke: Bool, expired: Bool) async {
+        let hadSession = session != nil
+        let previousSession = session
+        let previousAccessToken = previousSession?.access_token
+        session = nil
+        await api.invalidateSession()
+        store.clearTokens()
+        me = nil
+        devices = []
+        wsConnected = false
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        phonePollTask?.cancel()
+        phonePollTask = nil
+        connectTarget = nil
+        phoneUpcoming = []
+        lastPhoneTrackURI = nil
+        localPlayer.stop()
+        socket.disconnect()
+        if hadSession && revoke, let previousAccessToken {
+            try? await api.logout(accessToken: previousAccessToken)
+        }
+        playback = nil
+        connectDevices = []
+        likedURIs = []
+        lastServerRevision = 0
+        didRestoreOwnership = false
+        pendingSettingsPublish = false
+        settingsPublishTask?.cancel()
+        settingsPublishTask = nil
+        historyRefreshToken += 1
+        if expired {
+            authError = "Your session expired. Scan the desktop QR code again."
+        }
+    }
+
+    // MARK: - Settings
+
+    func updateSettings(_ transform: (inout HarmoniaSettings) -> Void) {
+        var copy = settings
+        transform(&copy)
+        applyLocalSettings(copy.sanitized(), publish: true)
+    }
+
+    func updateSettings(_ newValue: HarmoniaSettings) {
+        applyLocalSettings(newValue.sanitized(), publish: true)
+    }
+
+    private func applyLocalSettings(_ clean: HarmoniaSettings, publish: Bool) {
+        settings = clean
+        store.saveSettings(clean)
+        // Protect a local edit from an older server sync_state arriving on
+        // reconnect. Uses the backend clock offset learned from hello.
+        settingsUpdatedAt = max(settingsUpdatedAt, harmoniaNowMs() + serverClockOffsetMs)
+        guard publish else { return }
+        pendingSettingsPublish = true
+        settingsPublishTask?.cancel()
+        guard wsConnected else { return }
+        // Debounce slider drags so a stream of ticks becomes one WS frame.
+        settingsPublishTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 450_000_000)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.wsConnected else { return }
+            self.socket.send(.settingsUpdate(self.settings))
+            self.pendingSettingsPublish = false
+        }
+    }
+
+    private func applyRemoteSettings(_ remote: HarmoniaSettings, updatedAt: Int64) {
+        guard updatedAt >= settingsUpdatedAt else { return }
+        settingsUpdatedAt = updatedAt
+        let clean = remote.sanitized()
+        settings = clean
+        store.saveSettings(clean)
+        pendingSettingsPublish = false
+        settingsPublishTask?.cancel()
+    }
+
+    // MARK: - Server messages
+
+    private func handleServerMessage(_ message: ServerMessage) {
+        switch message {
+        case .hello(let hello):
+            serverClockOffsetMs = hello.server_time - harmoniaNowMs()
+            applyDevices(hello.devices)
+            if me == nil {
+                me = MeResponse(
+                    account: hello.account,
+                    spotify: hello.spotify,
+                    devices: devices,
+                    current_device_id: hello.current_device.id,
+                    server_time: hello.server_time
+                )
+            } else {
+                me?.account = hello.account
+                me?.spotify = hello.spotify
+                me?.devices = devices
+                me?.current_device_id = hello.current_device.id
+                me?.server_time = hello.server_time
+            }
+            if session != nil {
+                session?.spotify = hello.spotify
+                if let updated = session {
+                    store.saveTokens(updated)
+                }
+            }
+        case .pong:
+            break
+        case .syncState(let state):
+            if let snapshot = state.playback {
+                applyRemoteSnapshot(snapshot)
+            }
+            applyRemoteSettings(state.settings, updatedAt: state.settings_updated_at)
+            maybeRestorePhoneOwnership()
+        case .playbackSnapshot(let snapshot):
+            applyRemoteSnapshot(snapshot)
+        case .playbackCommand(let commandId, let fromDeviceId, let fromDeviceName, let command):
+            Task { [weak self] in
+                await self?.handleIncomingCommand(
+                    commandId: commandId,
+                    fromDeviceId: fromDeviceId,
+                    fromDeviceName: fromDeviceName,
+                    command: command
+                )
+            }
+        case .commandAck(_, let ok, let error):
+            if !ok {
+                showToast(Self.commandErrorText(error), level: .warn)
+            }
+        case .settingsSnapshot(let settings, let updatedAt):
+            applyRemoteSettings(settings, updatedAt: updatedAt)
+        case .devicesChanged(let newDevices):
+            applyDevices(newDevices)
+        case .devicePaired(let device):
+            var updated = devices.filter { $0.id != device.id }
+            updated.append(device)
+            applyDevices(updated)
+            if device.id != myDeviceId {
+                showToast("\(device.name) linked.", level: .success)
+            }
+        case .deviceOnline(let deviceId, let online):
+            if let index = devices.firstIndex(where: { $0.id == deviceId }) {
+                devices[index].online = online
+                me?.devices = devices
+            }
+        case .historyStored:
+            break
+        case .error(let code, let message):
+            if code == "unauthorized" {
+                handleSessionExpired()
+            } else {
+                showToast(message, level: .warn)
+            }
+        case .unknown:
+            break
+        }
+    }
+
+    private func applyRemoteSnapshot(_ snapshot: PlaybackSnapshot) {
+        if localPlayer.isActive, let myId = myDeviceId, snapshot.owner_device_id != myId {
+            return
+        }
+        if snapshot.revision != 0 {
+            if snapshot.revision < lastServerRevision {
+                return
+            }
+            lastServerRevision = snapshot.revision
+        }
+        playback = snapshot
+    }
+
+    private static func commandErrorText(_ error: String?) -> String {
+        guard let error, !error.isEmpty else { return "The device did not accept the command." }
+        switch error {
+        case "target_offline": return "That device is offline."
+        case "command_timeout": return "The device did not respond."
+        case "bad_request": return "The device rejected the command."
+        default: return error
+        }
+    }
+
+    // MARK: - Local playback callbacks
+
+    private func handleLocalPlayerChange() {
+        guard let myId = myDeviceId else { return }
+        if localPlayer.isActive {
+            guard let snapshot = localPlayer.makeSnapshot(ownerId: myId, ownerName: myDeviceName) else { return }
+            playback = snapshot
+            if wsConnected {
+                socket.send(.playbackState(snapshot))
+            }
+        } else if let current = playback, current.owner_device_id == myId, current.source == .local {
+            var idle = PlaybackSnapshot()
+            idle.owner_device_id = myId
+            idle.owner_device_name = myDeviceName
+            idle.source = .local
+            idle.status = .idle
+            playback = idle
+            if wsConnected {
+                socket.send(.playbackState(idle))
+            }
+        }
+    }
+
+    private func handleLocalTrackStarted(_ track: LocalTrack) {
+        historyRefreshToken += 1
+        if wsConnected {
+            socket.send(.historyAppend(HistoryAppend(track: track.asTrack(), played_at: harmoniaNowMs())))
+        }
+    }
+
+    func startLocalPlayback(at index: Int) {
+        guard localPlayer.tracks.indices.contains(index) else { return }
+        phonePollTask?.cancel()
+        phonePollTask = nil
+        connectTarget = nil
+        localPlayer.playList(startAt: index)
+    }
+
+    func importLocalFiles(_ urls: [URL]) async {
+        let added = await localPlayer.importFiles(urls)
+        if !added.isEmpty {
+            showToast(added.count == 1 ? "Added “\(added[0].title)” to local files." : "Added \(added.count) files to local files.", level: .success)
+        } else if let error = localPlayer.errorMessage {
+            showToast(error, level: .warn)
+        }
+    }
+
+    // MARK: - Connect devices, handoff & phone playback
+
+    func refreshConnectDevices(showErrors: Bool = false) async {
+        guard session != nil else { return }
+        do {
+            let response = try await api.connectDevices()
+            connectDevices = response.devices
+        } catch {
+            if showErrors {
+                showToast(error.localizedDescription, level: .warn)
+            }
+        }
+    }
+
+    /// Move Spotify playback to a Connect target and control it through the
+    /// Web API. Works for the official Spotify app on this iPhone as well as
+    /// speakers and desktops.
+    func handoff(to device: ConnectDevice) async {
+        do {
+            try await api.handoff(deviceId: device.id, play: true)
+            localPlayer.stop()
+            connectTarget = device
+            didRestoreOwnership = true
+            phoneUpcoming = []
+            lastPhoneTrackURI = nil
+            startPhonePolling()
+            await refreshPhoneState(publish: true, showErrors: false)
+            connectDevices = connectDevices.map { item in
+                var copy = item
+                if copy.id == device.id {
+                    copy = ConnectDevice(
+                        id: copy.id,
+                        name: copy.name,
+                        device_type: copy.device_type,
+                        is_active: true,
+                        is_private_session: copy.is_private_session,
+                        is_restricted: copy.is_restricted,
+                        volume_percent: copy.volume_percent
+                    )
+                }
+                return copy
+            }
+            showToast("Playing on \(device.name).", level: .success)
+        } catch {
+            showToast(error.localizedDescription, level: .warn)
+        }
+    }
+
+    private func maybeRestorePhoneOwnership() {
+        guard !didRestoreOwnership, connectTarget == nil, !localPlayer.isActive,
+              let myId = myDeviceId, let snapshot = playback,
+              snapshot.owner_device_id == myId, snapshot.source == .connect else { return }
+        didRestoreOwnership = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let response = try await self.api.connectDevices()
+                self.connectDevices = response.devices
+                if self.connectTarget == nil, let active = response.devices.first(where: { $0.is_active }) {
+                    self.connectTarget = active
+                    self.startPhonePolling()
+                    await self.refreshPhoneState(publish: false, showErrors: false)
+                }
+            } catch {
+                // Ownership restore is best-effort; the remote UI still works.
+            }
+        }
+    }
+
+    private func startPhonePolling() {
+        phonePollTask?.cancel()
+        phonePollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(nanoseconds: 2_500_000_000)
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled, self.connectTarget != nil else { return }
+                await self.refreshPhoneState(publish: true, showErrors: false)
+            }
+        }
+    }
+
+    func refreshPhoneState(publish: Bool, showErrors: Bool = false) async {
+        guard connectTarget != nil, let myId = myDeviceId else { return }
+        do {
+            let state = try await api.playerState()
+            guard connectTarget != nil else { return }
+            let snapshot = snapshotFromConnectState(state, ownerId: myId, ownerName: myDeviceName)
+            playback = snapshot
+            if publish && wsConnected {
+                socket.send(.playbackState(snapshot))
+            }
+            if state.status == .playing, let track = state.track {
+                if lastPhoneTrackURI != track.uri {
+                    lastPhoneTrackURI = track.uri
+                    phoneUpcoming.removeAll { $0.track.uri == track.uri }
+                    if wsConnected {
+                        socket.send(.historyAppend(HistoryAppend(track: track, played_at: harmoniaNowMs())))
+                    }
+                    historyRefreshToken += 1
+                }
+            } else if state.status == .idle || state.status == .paused {
+                if state.status == .idle {
+                    lastPhoneTrackURI = nil
+                }
+            }
+        } catch {
+            if showErrors {
+                showToast(error.localizedDescription, level: .warn)
+            }
+        }
+    }
+
+    private func snapshotFromConnectState(_ state: SpotifyPlayerState, ownerId: String, ownerName: String) -> PlaybackSnapshot {
+        var snapshot = PlaybackSnapshot()
+        snapshot.owner_device_id = ownerId
+        snapshot.owner_device_name = ownerName
+        snapshot.source = .connect
+        snapshot.status = state.status
+        snapshot.track = state.track
+        if let uri = state.context_uri, !uri.isEmpty {
+            snapshot.context = contextRef(from: uri)
+        } else if let current = playback?.context, playback?.source == .connect {
+            snapshot.context = current
+        }
+        let speed: Double = state.status == .playing ? 1.0 : 0.0
+        snapshot.position = PositionAnchor(
+            position_ms: state.position_ms,
+            timestamp_ms: state.timestamp_ms,
+            speed: speed
+        )
+        snapshot.volume = state.volume_percent ?? connectTarget?.volume_percent
+        snapshot.shuffle = state.shuffle
+        snapshot.repeat = state.repeat
+        snapshot.queue = QueueSnapshot(previous: [], upcoming: phoneUpcoming.filter { $0.track.uri != state.track?.uri })
+        return snapshot
+    }
+
+    private func contextRef(from uri: String) -> ContextRef {
+        let parts = uri.split(separator: ":").map(String.init)
+        let kind = parts.count >= 2 ? parts[1] : "context"
+        let title: String
+        switch kind {
+        case "playlist": title = "Playlist"
+        case "album": title = "Album"
+        case "artist": title = "Artist"
+        case "show": title = "Podcast"
+        default: title = "Spotify"
+        }
+        return ContextRef(uri: uri, kind: kind, title: title, cover_url: nil)
+    }
+
+    // MARK: - Player commands
+
+    func togglePlayPause() {
+        if localPlayer.isActive {
+            localPlayer.togglePlayPause()
+            return
+        }
+        if connectTarget != nil {
+            let shouldPause = playback?.isPlaying ?? false
+            runConnectAction { api, deviceId in
+                if shouldPause {
+                    try await api.playerPause(deviceId: deviceId)
+                } else {
+                    try await api.playerPlay(deviceId: deviceId)
+                }
+            }
+            return
+        }
+        sendRemoteCommand((playback?.isPlaying ?? false) ? .pause : .play(uri: nil))
+    }
+
+    func skipNext() {
+        if localPlayer.isActive {
+            localPlayer.skipNext()
+        } else if connectTarget != nil {
+            runConnectAction { api, deviceId in try await api.playerNext(deviceId: deviceId) }
+        } else {
+            sendRemoteCommand(.next)
+        }
+    }
+
+    func skipPrevious() {
+        if localPlayer.isActive {
+            localPlayer.skipPrevious()
+        } else if connectTarget != nil {
+            runConnectAction { api, deviceId in try await api.playerPrevious(deviceId: deviceId) }
+        } else {
+            sendRemoteCommand(.previous)
+        }
+    }
+
+    func seek(toMs milliseconds: Double) {
+        let target = max(0, milliseconds)
+        if localPlayer.isActive {
+            localPlayer.seek(toMs: target)
+        } else if connectTarget != nil {
+            let position = UInt64(target.rounded())
+            runConnectAction { api, deviceId in try await api.playerSeek(deviceId: deviceId, positionMs: position) }
+        } else {
+            sendRemoteCommand(.seek(positionMs: UInt64(target.rounded())))
+        }
+    }
+
+    func seekBy(deltaMs: Double) {
+        seek(toMs: currentPositionMs() + deltaMs)
+    }
+
+    func setVolume(_ percent: Int) {
+        let clamped = min(100, max(0, percent))
+        if localPlayer.isActive {
+            localPlayer.volume = Double(clamped) / 100.0
+        } else         if connectTarget != nil {
+            playback?.volume = clamped
+            runConnectAction { api, deviceId in try await api.playerVolume(deviceId: deviceId, volume: clamped) }
+        } else {
+            playback?.volume = clamped
+            sendRemoteCommand(.setVolume(volume: clamped))
+        }
+    }
+
+    func toggleShuffle() {
+        let newValue = !currentShuffle
+        if localPlayer.isActive {
+            localPlayer.setShuffle(newValue)
+        } else if connectTarget != nil {
+            runConnectAction { api, deviceId in try await api.playerShuffle(deviceId: deviceId, enabled: newValue) }
+        } else {
+            if playback != nil { playback?.shuffle = newValue }
+            sendRemoteCommand(.setShuffle(enabled: newValue))
+        }
+    }
+
+    func cycleRepeat() {
+        let mode = currentRepeat.next
+        if localPlayer.isActive {
+            localPlayer.cycleRepeat()
+        } else if connectTarget != nil {
+            runConnectAction { api, deviceId in try await api.playerRepeat(deviceId: deviceId, mode: mode) }
+        } else {
+            if playback != nil { playback?.repeat = mode }
+            sendRemoteCommand(.setRepeat(mode: mode))
+        }
+    }
+
+    private func runConnectAction(_ action: @escaping @Sendable (APIClient, String) async throws -> Void) {
+        guard let target = connectTarget else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await action(self.api, target.id)
+                await self.refreshPhoneState(publish: true, showErrors: false)
+            } catch {
+                self.showToast(error.localizedDescription, level: .warn)
+            }
+        }
+    }
+
+    private func sendRemoteCommand(_ command: PlayerCommand, targetDeviceId: String? = nil) {
+        guard wsConnected else {
+            showToast("Offline. Changes will sync when the connection returns.", level: .warn)
+            return
+        }
+        let commandId = UUID().uuidString
+        socket.send(.remoteCommand(commandId: commandId, targetDeviceId: targetDeviceId, command: command))
+    }
+
+    // MARK: - Play entry points
+
+    func play(track: Track) {
+        switch activeRoute {
+        case .local:
+            showToast("Local files are playing. Choose a Spotify device in Devices to play Spotify tracks.", level: .info)
+        case .connect:
+            runConnectAction { api, deviceId in
+                try await api.playerPlay(deviceId: deviceId, uris: [track.uri])
+            }
+        case .remote:
+            sendRemoteCommand(.play(uri: track.uri))
+        case .none:
+            showToast("Choose a Spotify player in Devices first, or play local files.", level: .info)
+        }
+    }
+
+    func playContext(uri: String, shuffle: Bool = false) {
+        switch activeRoute {
+        case .local:
+            showToast("Local files are playing. Stop them before starting a Spotify context.", level: .info)
+        case .connect:
+            runConnectAction { api, deviceId in
+                try await api.playerPlay(deviceId: deviceId, contextUri: uri)
+                if shuffle {
+                    try await api.playerShuffle(deviceId: deviceId, enabled: true)
+                }
+            }
+        case .remote:
+            sendRemoteCommand(.play(uri: uri))
+            if shuffle {
+                sendRemoteCommand(.setShuffle(enabled: true))
+            }
+        case .none:
+            showToast("Choose a Spotify player in Devices first, or play local files.", level: .info)
+        }
+    }
+
+    func playTracks(_ tracks: [Track], shuffle: Bool = false) {
+        guard !tracks.isEmpty else { return }
+        let ordered = shuffle ? tracks.shuffled() : tracks
+        switch activeRoute {
+        case .local:
+            showToast("Local files are playing. Stop them before starting Spotify tracks.", level: .info)
+        case .connect:
+            let uris = Array(ordered.prefix(100)).map { $0.uri }
+            runConnectAction { api, deviceId in
+                try await api.playerPlay(deviceId: deviceId, uris: uris)
+                if shuffle {
+                    try await api.playerShuffle(deviceId: deviceId, enabled: true)
+                }
+            }
+        case .remote:
+            guard let first = ordered.first else { return }
+            sendRemoteCommand(.play(uri: first.uri))
+            let tail = Array(ordered.dropFirst().prefix(12))
+            for track in tail.reversed() {
+                sendRemoteCommand(.addToQueue(uri: track.uri))
+            }
+            if shuffle {
+                sendRemoteCommand(.setShuffle(enabled: true))
+            }
+        case .none:
+            showToast("Choose a Spotify player in Devices first, or play local files.", level: .info)
+        }
+    }
+
+    func addToQueue(track: Track) {
+        switch activeRoute {
+        case .local:
+            showToast("The local queue only holds your imported files.", level: .info)
+        case .connect:
+            guard connectTarget != nil else { return }
+            Task { [weak self] in
+                guard let self, let target = self.connectTarget else { return }
+                do {
+                    try await self.api.playerQueue(deviceId: target.id, uri: track.uri)
+                    self.phoneUpcoming.append(QueueEntry(uid: track.uri, source: "queue", track: track))
+                    await self.refreshPhoneState(publish: true, showErrors: false)
+                    self.showToast("Added “\(track.title)” to the queue.", level: .success)
+                } catch {
+                    self.showToast(error.localizedDescription, level: .warn)
+                }
+            }
+        case .remote:
+            sendRemoteCommand(.addToQueue(uri: track.uri))
+            showToast("Added “\(track.title)” to the queue.", level: .info)
+        case .none:
+            showToast("Choose a Spotify player in Devices first.", level: .info)
+        }
+    }
+
+    // MARK: - Incoming remote commands
+
+    private func handleIncomingCommand(commandId: String, fromDeviceId: String, fromDeviceName: String, command: PlayerCommand) async {
+        _ = fromDeviceId
+        _ = fromDeviceName
+        if localPlayer.isActive {
+            if localPlayer.applyRemoteCommand(command) {
+                socket.send(.commandResult(commandId: commandId, ok: true, error: nil))
+                return
+            }
+            if let target = connectTarget {
+                await executeConnectCommand(commandId: commandId, command: command, deviceId: target.id)
+            } else {
+                socket.send(.commandResult(commandId: commandId, ok: false, error: "This command is not available for local playback."))
+            }
+            return
+        }
+        if let target = connectTarget {
+            await executeConnectCommand(commandId: commandId, command: command, deviceId: target.id)
+            return
+        }
+        socket.send(.commandResult(commandId: commandId, ok: false, error: "not_playing"))
+    }
+
+    private func executeConnectCommand(commandId: String, command: PlayerCommand, deviceId: String) async {
+        do {
+            switch command {
+            case .play(let uri):
+                if let uri {
+                    if uri.contains(":track:") {
+                        try await api.playerPlay(deviceId: deviceId, uris: [uri])
+                    } else {
+                        try await api.playerPlay(deviceId: deviceId, contextUri: uri)
+                    }
+                } else {
+                    try await api.playerPlay(deviceId: deviceId)
+                }
+            case .pause:
+                try await api.playerPause(deviceId: deviceId)
+            case .next:
+                try await api.playerNext(deviceId: deviceId)
+            case .previous:
+                try await api.playerPrevious(deviceId: deviceId)
+            case .seek(let positionMs):
+                try await api.playerSeek(deviceId: deviceId, positionMs: positionMs)
+            case .setVolume(let volume):
+                try await api.playerVolume(deviceId: deviceId, volume: volume)
+            case .setShuffle(let enabled):
+                try await api.playerShuffle(deviceId: deviceId, enabled: enabled)
+            case .setRepeat(let mode):
+                try await api.playerRepeat(deviceId: deviceId, mode: mode)
+            case .addToQueue(let uri):
+                try await api.playerQueue(deviceId: deviceId, uri: uri)
+            case .activate:
+                try await api.handoff(deviceId: deviceId, play: true)
+            case .deactivate:
+                break
+            }
+            await refreshPhoneState(publish: true, showErrors: false)
+            socket.send(.commandResult(commandId: commandId, ok: true, error: nil))
+        } catch {
+            socket.send(.commandResult(commandId: commandId, ok: false, error: error.localizedDescription))
+        }
+    }
+
+    // MARK: - Catalogue helpers
+
+    func fetchHome() async throws -> HomeFeed {
+        let feed = try await api.home()
+        var uris = feed.recently_played.map { $0.uri }
+        uris.append(contentsOf: feed.top_tracks.map { $0.uri })
+        await refreshLikedStatus(uris: uris)
+        return feed
+    }
+
+    func fetchLibrary() async throws -> LibrarySnapshot {
+        let library = try await api.library()
+        for track in library.liked_tracks {
+            likedURIs.insert(track.uri)
+        }
+        return library
+    }
+
+    func search(query: String, offset: Int = 0) async throws -> SearchResults {
+        let results = try await api.search(query: query, offset: offset)
+        await refreshLikedStatus(uris: results.tracks.map { $0.uri })
+        return results
+    }
+
+    func fetchPlaylist(id: String, offset: Int = 0) async throws -> PlaylistDetail {
+        let detail = try await api.playlist(id: id, offset: offset)
+        await refreshLikedStatus(uris: detail.tracks.map { $0.uri })
+        return detail
+    }
+
+    func fetchAlbum(id: String) async throws -> AlbumDetail {
+        let detail = try await api.album(id: id)
+        await refreshLikedStatus(uris: detail.tracks.map { $0.uri })
+        return detail
+    }
+
+    func fetchArtist(id: String) async throws -> ArtistDetail {
+        try await api.artist(id: id)
+    }
+
+    func refreshLikedStatus(uris: [String]) async {
+        let unique = Array(Set(uris.filter { !$0.isEmpty })).sorted()
+        guard !unique.isEmpty, session != nil else { return }
+        var index = 0
+        while index < unique.count {
+            let upper = min(index + 40, unique.count)
+            let chunk = Array(unique[index..<upper])
+            index = upper
+            do {
+                let response = try await api.libraryContains(uris: chunk)
+                for (offset, saved) in response.saved.enumerated() where offset < chunk.count {
+                    if saved {
+                        likedURIs.insert(chunk[offset])
+                    } else {
+                        likedURIs.remove(chunk[offset])
+                    }
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    func isLiked(_ track: Track) -> Bool {
+        likedURIs.contains(track.uri)
+    }
+
+    func toggleLiked(_ track: Track) async {
+        guard !track.uri.isEmpty else { return }
+        let wasLiked = likedURIs.contains(track.uri)
+        if wasLiked {
+            likedURIs.remove(track.uri)
+        } else {
+            likedURIs.insert(track.uri)
+        }
+        do {
+            try await api.setSaved(uri: track.uri, saved: !wasLiked)
+        } catch {
+            if wasLiked {
+                likedURIs.insert(track.uri)
+            } else {
+                likedURIs.remove(track.uri)
+            }
+            showToast(error.localizedDescription, level: .warn)
+        }
+    }
+
+    func createPlaylist(name: String, description: String?, isPublic: Bool) async throws -> PlaylistSummary {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw APIError(code: "validation_error", message: "Enter a playlist name.")
+        }
+        let summary = try await api.createPlaylist(name: trimmed, description: description, isPublic: isPublic)
+        showToast("Created “\(summary.name)” in your Spotify library.", level: .success)
+        return summary
+    }
+
+    // MARK: - Devices
+
+    func unlinkDevice(_ device: DeviceSummary) async {
+        if device.id == myDeviceId {
+            showToast("Use Sign out to remove this iPhone.", level: .info)
+            return
+        }
+        do {
+            try await api.unlinkDevice(id: device.id)
+            devices.removeAll { $0.id == device.id }
+            me?.devices = devices
+            showToast("\(device.name) unlinked.", level: .success)
+        } catch {
+            showToast(error.localizedDescription, level: .warn)
+        }
+    }
+
+    // MARK: - Toasts
+
+    func showToast(_ text: String, level: ToastLevel = .info) {
+        let message = ToastMessage(level: level, text: text)
+        toast = message
+        toastTask?.cancel()
+        toastTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 3_600_000_000)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            if self.toast?.id == message.id {
+                self.toast = nil
+            }
+        }
+    }
+
+    func dismissToast() {
+        toastTask?.cancel()
+        toast = nil
+    }
+}
