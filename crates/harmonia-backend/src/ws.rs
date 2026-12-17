@@ -4,12 +4,12 @@
 //! older one). The hub keeps in-memory presence, tracks the last playback
 //! owner per account and routes remote-control commands with acknowledgements.
 
-use crate::auth::{authenticate_access_token, bearer_token, AuthDevice};
+use crate::auth::{access_token_is_valid, authenticate_access_token, bearer_token, AuthDevice};
 use crate::db::{load_devices, now_ms};
 use crate::error::AppError;
 use crate::history::{sane_played_at, store_history_entry, validate_history_track};
 use crate::state::AppState;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
@@ -468,6 +468,24 @@ pub async fn ws_handler(
     Ok(ws.on_upgrade(move |socket| handle_socket(socket, state, auth)))
 }
 
+async fn close_with_code(sender: &mut SplitSink<WebSocket, Message>, code: u16, reason: &str) {
+    let _ = sender
+        .send(Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.to_string().into(),
+        })))
+        .await;
+}
+
+fn flood_exceeded(window_start: &mut Instant, count: &mut u32) -> bool {
+    if window_start.elapsed() >= FLOOD_WINDOW {
+        *window_start = Instant::now();
+        *count = 0;
+    }
+    *count += 1;
+    *count > FLOOD_LIMIT
+}
+
 async fn send_direct(sender: &mut SplitSink<WebSocket, Message>, message: &ServerMessage) -> bool {
     match serde_json::to_string(message) {
         Ok(text) => sender.send(Message::Text(text.into())).await.is_ok(),
@@ -554,6 +572,10 @@ async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
             },
         );
     }
+    // Drop this task's extra sender after the initial messages. The hub holds
+    // the only remaining sender for this connection, so removing the hub entry
+    // during revocation closes `out_rx` and ends the socket loop.
+    drop(tx);
 
     let (mut sender, mut receiver) = socket.split();
     let mut flood_window_start = Instant::now();
@@ -565,6 +587,10 @@ async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
         tokio::select! {
             _ = sweep.tick() => {
                 state.hub().expire_pending();
+                if !access_token_is_valid(&state, &auth).await {
+                    close_with_code(&mut sender, 1008, "session_expired").await;
+                    break;
+                }
             }
             outbound = out_rx.recv() => {
                 match outbound {
@@ -579,16 +605,16 @@ async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
             inbound = receiver.next() => {
                 match inbound {
                     Some(Ok(Message::Text(text))) => {
-                        if flood_window_start.elapsed() >= FLOOD_WINDOW {
-                            flood_window_start = Instant::now();
-                            flood_count = 0;
+                        if !access_token_is_valid(&state, &auth).await {
+                            close_with_code(&mut sender, 1008, "session_revoked").await;
+                            break;
                         }
-                        flood_count += 1;
-                        if flood_count > FLOOD_LIMIT {
+                        if flood_exceeded(&mut flood_window_start, &mut flood_count) {
                             let _ = send_direct(&mut sender, &ServerMessage::Error {
                                 code: "rate_limited".into(),
                                 message: "Too many messages. Reconnect after a short pause.".into(),
                             }).await;
+                            close_with_code(&mut sender, 1008, "rate_limited").await;
                             break;
                         }
                         let parsed: Result<ClientMessage, _> = serde_json::from_str(text.as_str());
@@ -625,6 +651,17 @@ async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
                                 }
                             }
                         }
+                    }
+                    Some(Ok(Message::Binary(_))) => {
+                        if flood_exceeded(&mut flood_window_start, &mut flood_count) {
+                            close_with_code(&mut sender, 1008, "rate_limited").await;
+                            break;
+                        }
+                        let _ = send_direct(&mut sender, &ServerMessage::Error {
+                            code: "bad_request".into(),
+                            message: "Only JSON text messages are accepted.".into(),
+                        })
+                        .await;
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Ok(_)) => {}

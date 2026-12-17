@@ -113,7 +113,7 @@ sudo usermod -aG docker $USER
 ```
 
 Log out and back in (or run `newgrp docker`) so `docker` works without sudo.
-Check: `docker compose version`.
+Check: `docker compose --env-file ../.env version`.
 
 If you plan to build the image on the VM (instead of pulling from GHCR), add
 swap first on a 1 GB machine:
@@ -185,18 +185,18 @@ cd ~/harmonia/deploy
 # Option A (recommended): pull the prebuilt image.
 # If the GHCR package is private, log in first with a GitHub token that has
 # read:packages:  docker login ghcr.io -u <github-user>
-docker compose pull backend
-docker compose up -d
+docker compose --env-file ../.env pull backend
+docker compose --env-file ../.env up -d
 
 # Option B: build on the VM (slower; needs the 2 GB swap above).
-# docker compose up -d --build
+# docker compose --env-file ../.env up -d --build
 ```
 
 Check status and logs:
 
 ```bash
-docker compose ps
-docker compose logs -f backend
+docker compose --env-file ../.env ps
+docker compose --env-file ../.env logs -f backend
 curl -sS https://harmonia.example.com/healthz
 curl -sS https://harmonia.example.com/v1/meta
 ```
@@ -239,12 +239,12 @@ file is consistent):
 ```bash
 cd ~/harmonia/deploy
 mkdir -p ~/harmonia-backups
-docker compose stop backend
+docker compose --env-file ../.env stop backend
 docker run --rm \
   -v harmonia_harmonia-data:/data:ro \
   -v "$HOME/harmonia-backups:/backup" \
   alpine sh -c 'tar czf /backup/harmonia-data-$(date +%F-%H%M).tgz -C /data .'
-docker compose start backend
+docker compose --env-file ../.env start backend
 ```
 
 Copy backups off the VM (from Windows PowerShell):
@@ -257,12 +257,12 @@ Restore:
 
 ```bash
 cd ~/harmonia/deploy
-docker compose stop backend
+docker compose --env-file ../.env stop backend
 docker run --rm \
   -v harmonia_harmonia-data:/data \
   -v "$HOME/harmonia-backups:/backup:ro" \
   alpine sh -c 'rm -rf /data/* && tar xzf /backup/harmonia-data-YYYY-MM-DD-HHMM.tgz -C /data'
-docker compose start backend
+docker compose --env-file ../.env start backend
 ```
 
 Back up `.env` separately in a password manager, never in the repository.
@@ -282,15 +282,15 @@ if `HARMONIA_MASTER_KEY` changes.
 cd ~/harmonia
 git pull
 cd deploy
-docker compose pull backend
-docker compose up -d
-docker compose ps
-docker compose logs --tail=100 backend
+docker compose --env-file ../.env pull backend
+docker compose --env-file ../.env up -d
+docker compose --env-file ../.env ps
+docker compose --env-file ../.env logs --tail=100 backend
 ```
 
 Migrations run at startup and are additive. For a controlled rollback, pin
 `HARMONIA_IMAGE_TAG=v0.1.0` (or the previous tag) in `.env` and run
-`docker compose up -d`; restore the database backup if a schema change ever
+`docker compose --env-file ../.env up -d`; restore the database backup if a schema change ever
 requires it.
 
 ---
@@ -304,7 +304,7 @@ requires it.
 - **Firewall:** only 22, 80, 443. The backend container has no published port.
 - **Resource limits:** Compose caps the backend at 384 MB RAM and Caddy at
   128 MB; both are comfortable on a 1 GB VM. Watch with `docker stats`.
-- **Logs:** `docker compose logs` shows backend logs; the backend never logs
+- **Logs:** `docker compose --env-file ../.env logs` shows backend logs; the backend never logs
   tokens, pairing secrets or QR SVGs. Caddy access logging is discarded so
   OAuth callback query strings never reach access logs.
 - **Time:** keep NTP enabled (`timedatectl status`); position sync and token
@@ -340,8 +340,8 @@ requires it.
 | Symptom | Check |
 | --- | --- |
 | `curl https://…/healthz` times out | OCI security list and host iptables for 80/443; DNS points to the public IP. |
-| Caddy cannot get a certificate | Port 80 reachable from the internet; DNS A record correct; `docker compose logs caddy` (if you temporarily enable logging). |
-| `502 Bad Gateway` | `docker compose ps`; backend unhealthy or still starting. `docker compose logs backend`. |
+| Caddy cannot get a certificate | Port 80 reachable from the internet; DNS A record correct; `docker compose --env-file ../.env logs caddy` (if you temporarily enable logging). |
+| `502 Bad Gateway` | `docker compose --env-file ../.env ps`; backend unhealthy or still starting. `docker compose --env-file ../.env logs backend`. |
 | Backend exits with configuration error | `.env` missing `HARMONIA_MASTER_KEY` or only one of `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` is set. |
 | `invalid_client` or redirect error at Spotify | Redirect URI in the dashboard must be exactly `https://<domain>/v1/auth/spotify/callback`. |
 | Sign-in works, catalogue sections missing | Normal Development Mode limits (non-owned playlist items, removed Browse/recommendation endpoints). See the app's unavailable labels. |

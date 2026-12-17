@@ -32,6 +32,7 @@ use sqlx::Row;
 /// Authenticated device extracted from `Authorization: Bearer hmn_at_...`.
 #[derive(Debug, Clone)]
 pub struct AuthDevice {
+    pub token_id: String,
     pub device_id: String,
     pub device_name: String,
     pub platform: Platform,
@@ -78,18 +79,39 @@ pub async fn authenticate_access_token(
             "Your session has expired. Sign in again.",
         ));
     }
+    let token_id: String = row.get("token_id");
     let device_id: String = row.get("device_id");
     let account_id: String = row.get("account_id");
     let mut conn = state.db().acquire().await?;
     let account = crate::db::account_summary(&mut conn, &account_id).await?;
     let platform_raw: String = row.get("platform");
     Ok(AuthDevice {
+        token_id,
         device_id,
         device_name: row.get("device_name"),
         platform: platform_raw.parse().unwrap_or(Platform::Windows),
         account_id,
         account,
     })
+}
+
+/// Re-check an established WebSocket session against the database. Used on
+/// every sweep and inbound message so token expiry and device revocation close
+/// live sockets instead of only blocking new requests.
+pub async fn access_token_is_valid(state: &AppState, auth: &AuthDevice) -> bool {
+    let now = now_ms();
+    let row: Result<Option<i64>, _> = sqlx::query_scalar(
+        "SELECT 1 FROM device_tokens t JOIN devices d ON d.id = t.device_id \
+         WHERE t.id = ? AND t.device_id = ? AND d.account_id = ? AND t.kind = 'access' \
+           AND t.revoked_at IS NULL AND d.revoked_at IS NULL AND t.expires_at > ?",
+    )
+    .bind(&auth.token_id)
+    .bind(&auth.device_id)
+    .bind(&auth.account_id)
+    .bind(now)
+    .fetch_optional(state.db())
+    .await;
+    matches!(row, Ok(Some(_)))
 }
 
 impl FromRequestParts<AppState> for AuthDevice {
@@ -357,16 +379,20 @@ pub async fn device_page(
         return pages::invalid_link_page("This sign-in code is not valid.").into_response();
     };
     let now = now_ms();
-    let row = sqlx::query("SELECT status, expires_at FROM device_codes WHERE user_code = ?")
-        .bind(&code)
-        .fetch_optional(state.db())
-        .await;
+    let row = sqlx::query(
+        "SELECT status, expires_at, device_name, platform FROM device_codes WHERE user_code = ?",
+    )
+    .bind(&code)
+    .fetch_optional(state.db())
+    .await;
     match row {
         Ok(Some(row)) => {
             let status: String = row.get("status");
             let expires_at: i64 = row.get("expires_at");
+            let device_name: String = row.get("device_name");
+            let platform: String = row.get("platform");
             if status == "pending" && expires_at > now {
-                pages::device_sign_in_page(&code)
+                pages::device_sign_in_page(&code, &device_name, &platform)
             } else {
                 pages::invalid_link_page("This sign-in code has expired or was already used.")
                     .into_response()

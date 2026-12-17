@@ -17,6 +17,10 @@ the boundary.
 
 ## Trust boundaries
 
+In Docker Compose, only the backend container receives `.env` (including the
+Spotify client secret and vault master key). The Caddy container receives only
+`HARMONIA_DOMAIN` and `ACME_EMAIL`.
+
 | Boundary | Transport | Authentication |
 | --- | --- | --- |
 | Desktop / iPhone → backend | HTTPS + WSS via Caddy | `Authorization: Bearer hmn_at_…` header |
@@ -33,7 +37,10 @@ the boundary.
   refresh tokens last 30 days and rotate on every refresh.
 - Presenting an already-rotated refresh token revokes every token for that
   device and closes its WebSocket (reuse detection).
-- Every token check verifies token revocation, device revocation and expiry.
+- Every HTTP token check verifies token revocation, device revocation and expiry.
+  Established WebSockets re-check the token, device revocation and expiry on
+  every inbound message and on a one-second sweep; a failed check sends close
+  code `1008` and ends the connection.
 - Logout/revoking a device removes all its tokens and drops its live sockets.
 - Sign-in needs a browser device code: 10-minute TTL, high-entropy
   `device_code` (stored hashed), short human `user_code` (rate-limited poll).
@@ -53,12 +60,15 @@ the boundary.
   is single-use, stored hashed, expires in 2 minutes and is bound to the
   device creation step.
 - Spotify token bundles are sealed with XChaCha20-Poly1305 using a fresh
-  96-bit nonce per write and a 256-bit master key from `HARMONIA_MASTER_KEY`.
-  The key must decode to exactly 32 bytes.
+  192-bit (24-byte) nonce per write and a 256-bit master key from
+  `HARMONIA_MASTER_KEY`. The key must decode to exactly 32 bytes.
 - Spotify access tokens are refreshed server-side. A 401 from Spotify triggers
   one refresh and retry; clients never receive Spotify tokens.
-- Tokens, pairing payloads, QR SVGs and device codes are never logged, echoed
-  in errors, put in URLs, or stored in the repository.
+- Long-lived device tokens and Spotify tokens are never logged, echoed in
+  errors, put in URLs, or stored in the repository. Short-lived secrets that
+  must travel in a URI by design (the one-time pairing secret in the QR
+  payload, the sign-in `user_code` in `/device?code=`, OAuth `state`/`code`
+  and the two-minute mobile exchange code) are short-lived and single-use.
 
 ### QR pairing
 - Desktop `POST /v1/pairing/sessions` creates a 256-bit pairing secret, returns
@@ -79,7 +89,9 @@ the boundary.
 - Security headers on every response: CSP, `X-Content-Type-Options`,
   `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, HSTS,
   `Permissions-Policy`, `Cache-Control: no-store`.
-- No CORS headers: browsers cannot call the API cross-origin.
+- No CORS headers: cross-origin browser scripts cannot read API responses.
+  State-changing JSON endpoints still require a bearer token and are not
+  reachable through simple cross-origin form posts.
 - Per-IP rate limits on sign-in, pairing, refresh and other sensitive routes.
   `X-Forwarded-For` is honored only when `TRUST_PROXY=true`, and the right-most
   proxy-appended address is used so clients cannot spoof their bucket.
@@ -94,8 +106,8 @@ the boundary.
   `command_id`, answered with `command_ack`, and time out after 15 seconds.
   Offline targets receive `target_offline`; clients cannot forge results for
   another account.
-- Message flood limits (120 messages / 10 s) close abusive WebSocket
-  connections with policy violation `1008`.
+- Message flood limits (120 text or binary messages / 10 s) send an error and
+  close abusive WebSocket connections with policy violation `1008`.
 
 ### Windows desktop
 - Harmonia device session and Soloist API key are stored in Windows Credential
@@ -115,8 +127,11 @@ the boundary.
   written to disk, or transmitted.
 
 ### iPhone
-- Device tokens live in the Keychain (`kSecAttrAccessibleAfterFirstUnlock`),
-  not in `UserDefaults`. The backend URL is not a secret.
+- Device tokens live in the Keychain
+  (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), not in
+  `UserDefaults`. The backend URL is not a secret. Sign-out clears local tokens
+  immediately and an epoch check stops an in-flight token refresh from saving
+  tokens after sign-out.
 - App Transport Security allows HTTPS and local networking only
   (`NSAllowsLocalNetworking`); arbitrary HTTP loads are off.
 - Camera access is used only for QR scanning, with a clear usage string.

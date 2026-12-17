@@ -21,7 +21,14 @@ async function start(): Promise<void> {
     console.error("Harmonia failed to start", error);
     const root = document.getElementById("app");
     if (root) {
-      root.innerHTML = `<div class="fatal-screen"><h1>Harmonia could not start.</h1><p>${String((error as Error)?.message ?? error)}</p></div>`;
+      const screen = document.createElement("div");
+      screen.className = "fatal-screen";
+      const title = document.createElement("h1");
+      title.textContent = "Harmonia could not start.";
+      const detail = document.createElement("p");
+      detail.textContent = String((error as Error)?.message ?? error);
+      screen.append(title, detail);
+      root.replaceChildren(screen);
     }
   }
 }

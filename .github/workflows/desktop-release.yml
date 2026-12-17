@@ -18,6 +18,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -70,6 +72,6 @@ jobs:
           zip -q -j Harmonia-windows-portable.zip artifacts/Harmonia.exe
           NOTES="Harmonia ${TAG} for Windows x64. Includes the NSIS installer and a portable executable. Requires your own Spotify Soloist build and API key, plus a Harmonia backend."
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Harmonia ${TAG}" --notes "$NOTES"
+            gh release create "$TAG" --title "Harmonia ${TAG}" --notes "$NOTES" --prerelease || gh release view "$TAG" >/dev/null
           fi
           gh release upload "$TAG" artifacts/*.exe Harmonia-windows-portable.zip --clobber

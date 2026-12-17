@@ -170,10 +170,31 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// Delete expired one-time auth rows older than one day so the database does
+/// not grow without limit. Returns the number of deleted rows.
+pub async fn cleanup_expired_auth_rows(db: &sqlx::SqlitePool, now_ms: i64) -> Result<u64, sqlx::Error> {
+    let cutoff = now_ms - 24 * 60 * 60 * 1000;
+    let mut deleted = 0;
+    for statement in [
+        "DELETE FROM oauth_states WHERE expires_at < ?",
+        "DELETE FROM device_codes WHERE expires_at < ?",
+        "DELETE FROM pairing_sessions WHERE expires_at < ?",
+        "DELETE FROM mobile_exchange_codes WHERE expires_at < ?",
+    ] {
+        deleted += sqlx::query(statement)
+            .bind(cutoff)
+            .execute(db)
+            .await?
+            .rows_affected();
+    }
+    Ok(deleted)
+}
+
 /// Open the database, run migrations and build shared state.
 pub async fn init_state(config: Config) -> anyhow::Result<AppState> {
     let db = db::connect(&config.database_url).await?;
     db::run_migrations(&db).await?;
+    let _ = cleanup_expired_auth_rows(&db, db::now_ms()).await;
     let state = AppState::new(config, db)?;
     Ok(state)
 }
@@ -182,6 +203,16 @@ pub async fn init_state(config: Config) -> anyhow::Result<AppState> {
 pub async fn serve(config: Config) -> anyhow::Result<()> {
     let bind_addr = config.bind_addr.clone();
     let state = init_state(config).await?;
+    let cleanup_db = state.db().clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            ticker.tick().await;
+            if let Err(err) = cleanup_expired_auth_rows(&cleanup_db, db::now_ms()).await {
+                tracing::warn!(error = %err, "expired auth row cleanup failed");
+            }
+        }
+    });
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(&bind_addr)
         .await

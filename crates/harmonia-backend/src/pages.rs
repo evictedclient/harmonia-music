@@ -85,8 +85,10 @@ fn shell(title: &str, body: &str) -> String {
     )
 }
 
-pub fn device_sign_in_page(code: &str) -> Response {
+pub fn device_sign_in_page(code: &str, device_name: &str, platform: &str) -> Response {
     let safe_code = escape_html(code);
+    let safe_device = escape_html(device_name);
+    let safe_platform = escape_html(platform);
     let start = format!(
         "/v1/auth/spotify/start?flow=device&code={}",
         urlencode(code)
@@ -95,6 +97,7 @@ pub fn device_sign_in_page(code: &str) -> Response {
         r#"<h1>Sign in to Harmonia</h1>
 <p>Continue with Spotify to link your account. Harmonia keeps your Spotify session on your own server and never puts it in the desktop or phone app.</p>
 <div class="code" aria-label="Sign-in code">{safe_code}</div>
+<p class="note"><strong>Requested by:</strong> {safe_device} ({safe_platform}). Only continue if you started this sign-in in Harmonia on that device.</p>
 <a class="button" href="{start}">Continue with Spotify</a>
 <p class="note">Return to Harmonia after Spotify finishes. Spotify Premium is required by Spotify's developer and playback rules.</p>"#
     );
@@ -173,7 +176,11 @@ mod tests {
 
     #[test]
     fn device_page_escapes_code_parameter() {
-        let response = device_sign_in_page(r#""><script>alert(1)</script>"#);
+        let response = device_sign_in_page(
+            r#"\"><script>alert(1)</script>"#,
+            "<b>PC</b>",
+            "windows",
+        );
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response

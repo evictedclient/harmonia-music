@@ -409,6 +409,22 @@ pub fn discover_ws_endpoint(data_dir: &Path) -> Result<String, SoloistError> {
     if addr.is_empty() {
         return Err(SoloistError::InvalidEndpoint("empty ws.addr".into()));
     }
+    if port == 0 {
+        return Err(SoloistError::InvalidEndpoint("invalid ws.port: 0".into()));
+    }
+    // Soloist exposes an unauthenticated loopback control socket. Refuse any
+    // address that would send playback commands off this machine.
+    let bare = addr.trim_start_matches('[').trim_end_matches(']');
+    let is_loopback = bare.eq_ignore_ascii_case("localhost")
+        || bare
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
+    if !is_loopback {
+        return Err(SoloistError::InvalidEndpoint(format!(
+            "non-loopback ws.addr: {addr:?}"
+        )));
+    }
     let host = if addr.contains(':') && !addr.starts_with('[') {
         format!("[{addr}]")
     } else {
@@ -1077,6 +1093,31 @@ mod tests {
         std::fs::write(dir.join("ws.addr"), "127.0.0.1\n").unwrap();
         std::fs::write(dir.join("ws.port"), "49213\n").unwrap();
         assert_eq!(discover_ws_endpoint(&dir).unwrap(), "ws://127.0.0.1:49213");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_non_loopback_and_zero_port_endpoints() {
+        let dir =
+            std::env::temp_dir().join(format!("soloist-bad-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ws.addr"), "192.168.1.20\n").unwrap();
+        std::fs::write(dir.join("ws.port"), "49213\n").unwrap();
+        assert!(matches!(
+            discover_ws_endpoint(&dir),
+            Err(SoloistError::InvalidEndpoint(_))
+        ));
+        std::fs::write(dir.join("ws.addr"), "example.com\n").unwrap();
+        assert!(matches!(
+            discover_ws_endpoint(&dir),
+            Err(SoloistError::InvalidEndpoint(_))
+        ));
+        std::fs::write(dir.join("ws.addr"), "127.0.0.1\n").unwrap();
+        std::fs::write(dir.join("ws.port"), "0\n").unwrap();
+        assert!(matches!(
+            discover_ws_endpoint(&dir),
+            Err(SoloistError::InvalidEndpoint(_))
+        ));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1584,3 +1584,91 @@ async fn websocket_auth_and_sync_flow() {
     server.abort();
     let _ = app.state;
 }
+
+async fn wait_for_socket_close(ws: &mut ClientWs) -> bool {
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            match ws.next().await {
+                None | Some(Err(_)) | Some(Ok(WsMessage::Close(_))) => break true,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[tokio::test]
+async fn websocket_closes_when_device_is_revoked_or_access_token_expires() {
+    let app = setup().await;
+    let desktop = mobile_login(&app, "Studio PC").await;
+    let phone = mobile_login(&app, "iPhone").await;
+    let expiring = mobile_login(&app, "Old iPhone").await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_router = app.router.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            server_router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    let mut ws_phone = connect_ws(addr, &phone.access_token).await;
+    recv_until(&mut ws_phone, "phone hello", |m| {
+        matches!(m, ServerMessage::Hello { .. })
+    })
+    .await;
+    recv_until(&mut ws_phone, "phone sync", |m| {
+        matches!(m, ServerMessage::SyncState { .. })
+    })
+    .await;
+
+    let mut ws_expiring = connect_ws(addr, &expiring.access_token).await;
+    recv_until(&mut ws_expiring, "expiring hello", |m| {
+        matches!(m, ServerMessage::Hello { .. })
+    })
+    .await;
+    recv_until(&mut ws_expiring, "expiring sync", |m| {
+        matches!(m, ServerMessage::SyncState { .. })
+    })
+    .await;
+
+    // Revoking the phone from the desktop must close its live socket.
+    let revoked = call(
+        &app,
+        Method::DELETE,
+        &format!("/v1/devices/{}", phone.device.id),
+        Some(&desktop.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{}", revoked.text);
+    assert!(
+        wait_for_socket_close(&mut ws_phone).await,
+        "revoked device kept its live WebSocket"
+    );
+    let replay = ws_phone
+        .send(WsMessage::Text(
+            serde_json::to_string(&ClientMessage::RequestSync)
+                .unwrap()
+                .into(),
+        ))
+        .await;
+    assert!(replay.is_err(), "revoked device could still send messages");
+
+    // Expiring the access token must also close an established socket.
+    sqlx::query("UPDATE device_tokens SET expires_at = 1 WHERE device_id = ? AND kind = 'access'")
+        .bind(&expiring.device.id)
+        .execute(app.state.db())
+        .await
+        .unwrap();
+    assert!(
+        wait_for_socket_close(&mut ws_expiring).await,
+        "expired access token kept its live WebSocket"
+    );
+
+    server.abort();
+}

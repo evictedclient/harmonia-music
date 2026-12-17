@@ -1,10 +1,12 @@
 # Harmonia backend + Caddy on a single small VM (Oracle Cloud Always Free).
 #
 #   cd deploy
-#   docker compose pull backend && docker compose up -d
+#   docker compose --env-file ../.env pull backend
+#   docker compose --env-file ../.env up -d
 #
-# Environment comes from ../.env (see ../.env.example). Only Caddy publishes
-# ports; the backend is reachable only on the private Compose network.
+# Environment comes from ../.env (see ../.env.example); pass --env-file so
+# Compose interpolation sees it too. Only Caddy publishes ports; the backend is
+# reachable only on the private Compose network.
 
 name: harmonia
 
@@ -49,8 +51,11 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-    env_file:
-      - ../.env
+    # Only the two public TLS settings go into the internet-facing proxy.
+    # Never mount the backend .env (master key, client secret) into Caddy.
+    environment:
+      HARMONIA_DOMAIN: ${HARMONIA_DOMAIN:?set HARMONIA_DOMAIN in ../.env}
+      ACME_EMAIL: ${ACME_EMAIL:-}
     ports:
       - "80:80"
       - "443:443"

@@ -51,7 +51,7 @@ You can also build locally on Windows with Docker Desktop:
 ```powershell
 docker build -t harmonia-backend:local .
 cd deploy
-docker compose up -d --build
+docker compose --env-file ../.env up -d --build
 ```
 
 The same `.env` requirements apply: `PUBLIC_URL` must match how clients reach
@@ -87,7 +87,7 @@ Full details, commands and troubleshooting: [`deploy/oracle-cloud/README.md`](..
 4. Install Docker Engine + Compose plugin using Docker's Ubuntu repository.
 5. Clone the repository, copy `.env.example` to `.env`, `chmod 600 .env`, and
    fill in the values.
-6. `cd deploy && docker compose pull backend && docker compose up -d`.
+6. `cd deploy && docker compose --env-file ../.env pull backend && docker compose --env-file ../.env up -d`.
 7. Verify `https://<domain>/healthz` and `/v1/meta`; Caddy obtains TLS
    automatically.
 8. In the desktop app enter `https://<domain>`, sign in with Spotify, then
@@ -114,10 +114,10 @@ User Management (up to five users in Development Mode).
 cd ~/harmonia
 git pull
 cd deploy
-docker compose pull backend
-docker compose up -d
-docker compose ps
-docker compose logs --tail=100 backend
+docker compose --env-file ../.env pull backend
+docker compose --env-file ../.env up -d
+docker compose --env-file ../.env ps
+docker compose --env-file ../.env logs --tail=100 backend
 ```
 
 Migrations run at startup and are additive. Pin `HARMONIA_IMAGE_TAG` to roll
