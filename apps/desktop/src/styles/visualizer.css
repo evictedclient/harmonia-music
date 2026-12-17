@@ -1,0 +1,53 @@
+/* Visualiser-specific polish. Layout for the stage and overlay lives in
+   layout.css / overlays.css; this file tunes the living surface itself. */
+
+.stage-viewport::after,
+.stage-overlay::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0.16;
+  mix-blend-mode: soft-light;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='.5'/%3E%3C/svg%3E");
+}
+
+.stage-overlay::after {
+  z-index: 2;
+  opacity: 0.12;
+}
+
+.stage-viewport .stage-art,
+.stage-overlay .so-body {
+  z-index: 3;
+}
+
+.stage-viewport .stage-art {
+  z-index: 2;
+}
+
+.stage-viewport .stage-badge {
+  z-index: 4;
+}
+
+.visual-note {
+  animation: note-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes note-pulse {
+  0%, 100% { opacity: 0.78; }
+  50% { opacity: 1; }
+}
+
+/* Keep canvas geometry stable while its stage is animating in. */
+.stage-viewport,
+.stage-overlay {
+  transform: translateZ(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .visual-note {
+    animation: none;
+  }
+}
