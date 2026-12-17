@@ -1,0 +1,44 @@
+/* Harmonia design tokens — Tide-line instrument. */
+:root {
+  color-scheme: dark;
+
+  --abyss: #06141b;
+  --abyss-deep: #031017;
+  --harbour: #0b2029;
+  --shoal: #12313c;
+  --shoal-soft: rgba(18, 49, 60, 0.55);
+  --shell: #f4eddf;
+  --shell-soft: rgba(244, 237, 223, 0.86);
+  --fog: #8fa9b0;
+  --fog-dim: #64818a;
+  --lantern: #f3c969;
+  --lantern-bright: #ffdc8a;
+  --coral: #ff7e6b;
+  --tidal: #62e0cf;
+  --violet: #b8a1ff;
+  --danger: #ff6b7a;
+
+  --line: rgba(244, 237, 223, 0.09);
+  --line-strong: rgba(244, 237, 223, 0.16);
+  --fill-soft: rgba(244, 237, 223, 0.055);
+  --fill-hover: rgba(244, 237, 223, 0.09);
+
+  --font-display: "Syne Variable", "Syne", "Trebuchet MS", sans-serif;
+  --font-ui: "Manrope Variable", "Manrope", "Segoe UI", system-ui, sans-serif;
+
+  --rail-w: 248px;
+  --top-h: 72px;
+  --dock-h: 88px;
+  --stage-w: clamp(336px, 27vw, 392px);
+
+  --radius-cover: 6px;
+  --radius-panel: 22px;
+  --radius-btn: 999px;
+  --radius-input: 10px;
+
+  --ease: cubic-bezier(0.22, 0.8, 0.26, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --shadow-pop: 0 26px 70px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(244, 237, 223, 0.1);
+  --focus-ring: 0 0 0 2px var(--abyss), 0 0 0 4px var(--lantern);
+}

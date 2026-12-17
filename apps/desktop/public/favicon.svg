@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Harmonia">
+  <defs>
+    <radialGradient id="g" cx="50%" cy="58%" r="65%">
+      <stop offset="0" stop-color="#18404C"/>
+      <stop offset="0.6" stop-color="#0B2029"/>
+      <stop offset="1" stop-color="#06141B"/>
+    </radialGradient>
+    <clipPath id="c"><circle cx="32" cy="32" r="17"/></clipPath>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#g)"/>
+  <circle cx="32" cy="32" r="21" fill="none" stroke="#F3C969" stroke-width="2.6"/>
+  <circle cx="32" cy="32" r="17" fill="none" stroke="#F4EDDF" stroke-opacity=".22" stroke-width=".8"/>
+  <g clip-path="url(#c)" fill="none" stroke-linecap="round" stroke-width="2.4">
+    <path d="M14 27.5 C19 22.5 24 32.5 29 27.5 S39 22.5 44 27.5 S49 30 50 28.5" stroke="#62E0CF"/>
+    <path d="M14 33 C19 28 24 38 29 33 S39 28 44 33 S49 36 50 34.5" stroke="#F4EDDF"/>
+    <path d="M14 38.5 C19 33.5 24 43.5 29 38.5 S39 33.5 44 38.5 S49 42 50 40" stroke="#FF7E6B"/>
+  </g>
+</svg>

@@ -3,5 +3,40 @@ name = "harmonia-backend"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+description = "Harmonia sync backend: OAuth broker, QR pairing, token vault, sync hub and Connect proxy."
+
+[lib]
+name = "harmonia_backend"
+path = "src/lib.rs"
+
+[[bin]]
+name = "harmonia-backend"
+path = "src/main.rs"
 
 [dependencies]
+harmonia-protocol.workspace = true
+harmonia-spotify.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+chacha20poly1305.workspace = true
+futures-util.workspace = true
+qrcode.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio-tungstenite.workspace = true
+tower.workspace = true

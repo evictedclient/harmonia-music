@@ -3,5 +3,15 @@ name = "harmonia-ffi"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+description = "C ABI static library exposing Harmonia core, pairing, queue and FFT analyser to iOS."
+
+[lib]
+name = "harmonia_ffi"
+crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+harmonia-audio = { workspace = true }
+harmonia-core = { workspace = true }
+harmonia-protocol = { workspace = true }
+serde_json = { workspace = true }

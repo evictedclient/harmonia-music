@@ -3,5 +3,23 @@ name = "harmonia-spotify"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+description = "Typed Spotify Web API client, OAuth PKCE helpers and Spotify Soloist WebSocket client for Harmonia."
 
 [dependencies]
+harmonia-protocol.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

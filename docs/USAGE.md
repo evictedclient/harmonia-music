@@ -1,0 +1,201 @@
+# Harmonia — using the app
+
+## The desktop window
+
+Harmonia has four moving parts on screen:
+
+- **Left rail** — Home, Search, Library, Liked songs and Devices, followed by
+  your playlists. Collapse it with the chevron next to the wordmark.
+- **Content** — whichever page you opened. Back/forward buttons and the
+  search field live in the top bar.
+- **Resonance stage** — the Now Playing panel on the right. It holds the
+  album sleeve, live visualiser, track identity, mode/palette controls and
+  the next few queue entries. Use the expand button for the full-window
+  Stage, or hide/show the panel with the **Stage** button in the top bar.
+- **Transport dock** — always at the bottom: cover, title and artist, like
+  button, shuffle, previous, play/pause, next, repeat, seek bar with local
+  time interpolation, visualiser toggle, queue, volume and the device chip.
+
+### Finding music
+
+- **Search**: type in the top bar and press Enter, or use `/` or `Ctrl+K`.
+  Search supports Songs, Albums, Artists and Playlists. Spotify Development
+  Mode returns at most 10 items per type per request; use **Load more** to
+  page.
+- **Home**: greeting, recently played tracks, your playlists, saved albums
+  and top tracks/artists. Sections Spotify withholds for your app are omitted
+  rather than shown as errors.
+- **Library**: Playlists, Liked songs, Albums and Artists. You can create a
+  playlist, add or remove tracks, reorder tracks on playlists you own, and
+  save/unsave items.
+- **Playlists you do not own** show a clear note when Spotify does not
+  disclose their items. You can still press Play or Shuffle; the URI is sent
+  to your player.
+
+### Playing music
+
+- Press Play on a track, album, playlist or artist. Harmonia sends the
+  matching Spotify URI or track to the active player.
+- If your PC's Soloist is not set up, the app tells you and points to
+  Settings → Soloist. It does not fake playback. With Soloist stopped, you
+  can still use **Devices → Spotify Connect** to move playback to another
+  device.
+- The device chip in the dock names the current playback owner. If another
+  device (for example your iPhone) owns playback, controls are sent to it
+  over the sync WebSocket and the dock updates when the new state arrives.
+- **Queue** opens a drawer with what is playing, what is next and what
+  played before. "Add to queue" inserts a track as the next item (Soloist's
+  `add_to_queue`). Removing or jumping to an arbitrary queue entry is not
+  supported by Soloist.
+- **Device picker / Devices** lists Spotify Connect devices (your Soloist
+  device, phone running the official Spotify app, speakers). **Move playback
+  here** asks Spotify to transfer the session; the position is kept by
+  Spotify Connect.
+
+### Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| `Space` | Play / pause |
+| `←` / `→` | Seek back / forward 5 seconds (`Shift` = 15 seconds) |
+| `↑` / `↓` | Volume up / down |
+| `M` | Mute toggle |
+| `S` | Shuffle |
+| `R` | Cycle repeat off → context → track |
+| `F` | Like / unlike the current track |
+| `Q` | Queue drawer |
+| `V` | Toggle the Resonance stage |
+| `/` or `Ctrl+K` | Focus search |
+| `Esc` | Close overlays and dialogs |
+
+Shortcuts are ignored while you type in a field.
+
+## The Resonance stage and visualiser
+
+Harmonia analyses real audio from the default Windows output device using
+WASAPI loopback and a 2048-point FFT in Rust. Frames arrive about 30 times a
+second; the canvas interpolates to display refresh. Nothing is recorded.
+
+Five modes:
+
+- **Spectrum** — 64 logarithmic bands with peak caps and soft reflections.
+- **Bloom** — radial petals that open with low-frequency energy.
+- **Ribbon** — layered oscilloscope traces.
+- **Drift** — particles lifted by energy and beat.
+- **Horizon** — spectral ridges beneath a pulsing lantern disc.
+
+Five palettes: Lantern (gold/coral), Tidal (mint/blue), Orchid
+(violet/pink), Coral (coral/peach), Mono (shell/grey). You can tune
+**Sensitivity** (0.5–2.0), **Smoothing** (0–0.95) and **Mirror**. Settings are
+saved locally and synced to your other signed-in devices.
+
+The source badge reads **Live from system audio** while loopback frames are
+arriving. When capture is unavailable, visuals pause with a plain reason and
+playback continues normally. When nothing is playing, a quiet ambient state
+runs; it is not presented as live data.
+
+To reduce CPU use, Harmonia stops capture when you disable the stage and no
+canvas is visible, and pauses drawing while the window is hidden. Reduced
+Motion (`prefers-reduced-motion` or Settings → Appearance) calms the motion.
+
+## Soloist
+
+- Soloist is your own executable from Spotify with your own API key. Enter
+  both in Settings → Soloist. The API key goes to Windows Credential Manager
+  and is never shown again.
+- The first time, pick the Soloist device in the official Spotify app once to
+  authorize its Connect session. After that it reconnects by itself. Harmonia
+  shows a reminder if it is waiting for Spotify login.
+- Harmonia runs Soloist with a loopback-only WebSocket on an OS-chosen port.
+  The log is never written to disk by Harmonia; Soloist's own output is
+  suppressed.
+- A Soloist build is valid for 90 days. When it exits with code 10, Settings
+  shows **Expired** and a toast tells you to download a newer build.
+- Soloist supports lossless audio, crossfade, automix, Jam, Smart Shuffle and
+  loudness normalisation when your Spotify account and build allow them.
+  Configure those in the Spotify app/Soloist as usual; Harmonia mirrors the
+  playback state it receives.
+
+## Phones, pairing and remote control
+
+- **Link your phone**: Devices → Link your phone shows a QR code and a
+  countdown (2 minutes, single use). Scan it with Harmonia on iOS, or copy the
+  link and paste it in the app. When claimed, the desktop shows "iPhone
+  linked." and the device appears in the list.
+- **On the phone**: scan the QR to log in and link in one step. The phone
+  stores its own device tokens in the Keychain. You can also sign in with
+  Spotify directly from the phone with the fallback flow.
+- **Remote control**: when the desktop owns playback, the phone shows what is
+  playing and next in the queue. Play/pause, next/previous, seek, volume,
+  shuffle, repeat, add to queue and choosing a track send remote commands over
+  the backend WebSocket. Commands are acknowledged or reported as failed; a
+  failed command shows a toast.
+- **Unlink** any device from Devices. It is signed out immediately and its
+  tokens are revoked. You cannot unlink the device you are currently using
+  from that list; use Sign out instead.
+
+## Independent playback on the phone
+
+There are two ways to listen without the PC:
+
+1. **Spotify on this iPhone.** Pick the phone's official Spotify app under
+   Devices / Output in Harmonia. Harmonia transfers the Spotify session to
+   the official app (`PUT /me/player`) and then controls it with Spotify Web
+   API calls through your backend. This plays full tracks, needs Spotify
+   Premium, and works wherever the phone has internet.
+2. **Local files.** Import audio files you own (Files picker). Harmonia plays
+   them with `AVAudioEngine`, supports queue, shuffle, repeat, seeking,
+   background audio and lock-screen controls, and shows real FFT visuals
+   computed by the shared Rust DSP. Local files work without the desktop and
+   without Spotify.
+
+iOS does not permit apps to capture the audio of another app. Visuals for
+Spotify playback on the phone are therefore an ambient timing-driven mode,
+labelled "Ambient visual" in the app. The phone cannot stream full Spotify
+tracks inside Harmonia itself; Spotify shut down third-party mobile streaming
+SDKs in 2022. Harmonia uses the official app + Connect instead of pretending
+otherwise.
+
+### Handoff
+
+Spotify Connect performs the handoff:
+
+- PC → phone: choose the iPhone's Spotify app in Devices and press **Move
+  playback here**; playback continues at the same position on the phone.
+- Phone → PC: choose **Harmonia on <PC>** (your Soloist device) in the
+  phone's output list and hand off. Harmonia on the desktop picks up the new
+  Soloist state from its local events.
+
+## History and settings
+
+- Every new track start while playing is appended to your account history.
+  Open it from the account menu or Home; clear it from the history page.
+  History syncs across devices through the backend.
+- Settings are grouped into Playback, Visualiser, Appearance, Soloist and
+  Account. They are saved locally immediately and synced to the account when
+  online. If you change settings offline, those local edits are sent when the
+  WebSocket reconnects.
+- **Account** shows the backend, this device and linked count. Sign out
+  revokes the session on the server and removes tokens from Credential
+  Manager.
+
+## Offline behaviour
+
+- The dock keeps controlling local Soloist while the backend is offline.
+- Library/search actions need the backend and show an offline message instead
+  of stale or fake data.
+- Playback, device and settings changes made offline sync when the
+  connection returns. A lost connection is shown with an amber Offline chip
+  and retries with backoff.
+
+## Limits to know about
+
+- Spotify Premium and a personal Spotify developer app are required
+  (Development Mode: owner Premium, up to five allowlisted users).
+- Spotify Development Mode restricts some catalogue endpoints and hides
+  non-owned playlist contents; Harmonia adapts instead of failing.
+- Soloist only adds tracks to the queue, skips, and plays a chosen URI. It has
+  no "remove from queue" or "jump to queue item".
+- Windows visuals follow the default output mix, not only Soloist.
+- Soloist builds expire after 90 days.
+- Free-Apple-ID sideloads expire after 7 days (refresh to renew).
