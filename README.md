@@ -24,6 +24,19 @@ Read [`docs/RESEARCH.md`](docs/RESEARCH.md) for the platform facts and limits
 that shaped the design, and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for
 the system design.
 
+## Downloads (v0.1.0)
+
+Release page: <https://github.com/evictedclient/harmonia-music/releases/tag/v0.1.0>
+(prerelease). You still need your own Spotify developer app, Spotify Premium
+and a user-supplied Soloist build + API key.
+
+| Asset | Use |
+| --- | --- |
+| [`Harmonia-0.1.0-unsigned.ipa`](https://github.com/evictedclient/harmonia-music/releases/download/v0.1.0/Harmonia-0.1.0-unsigned.ipa) | Unsigned iPhone build; sideload with SideStore, AltStore or Sideloadly (see [`docs/SIDELOADING.md`](docs/SIDELOADING.md)) |
+| [`Harmonia_0.1.0_x64-setup.exe`](https://github.com/evictedclient/harmonia-music/releases/download/v0.1.0/Harmonia_0.1.0_x64-setup.exe) | Windows x64 installer |
+| [`Harmonia-windows-portable.zip`](https://github.com/evictedclient/harmonia-music/releases/download/v0.1.0/Harmonia-windows-portable.zip) | Portable Windows executable |
+| `ghcr.io/evictedclient/harmonia-music-backend:0.1.0` | Multi-arch backend image for Oracle Cloud (see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)) |
+
 ## Repository layout
 
 ```

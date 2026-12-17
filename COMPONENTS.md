@@ -11,7 +11,7 @@
 | Desktop UI | `apps/desktop/src` | done, builds; production bundle clean |
 | Desktop host | `apps/desktop/src-tauri` | done, `cargo check` passes; Windows installer built |
 | iOS app | `apps/ios` | done, compiles on macOS CI; unsigned IPA packed |
-| CI / release | `.github/workflows` | done; CI, IPA, Windows release and GHCR image |
+| CI / release | `.github/workflows` | done; tag `v0.1.0` release verified — iOS IPA, Windows installer/portable zip and multi-arch GHCR image |
 | Docs / vault | `docs/`, Obsidian | done; see repository docs and vault project note |
 
 ## Shared interfaces

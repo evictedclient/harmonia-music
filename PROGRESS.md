@@ -2,6 +2,21 @@
 
 Updated: 2026-12-17
 
+## Release v0.1.0
+
+- Tag `v0.1.0` on `main` (tag workflow commit `66925e9`), GitHub prerelease:
+  <https://github.com/evictedclient/harmonia-music/releases/tag/v0.1.0>.
+- Attached and verified assets: `Harmonia-0.1.0-unsigned.ipa` (2,400,879 bytes,
+  SHA-256 `d899eb70861b3b34944fbfce6095c1a24adeb21d23309a39ed096c90b1148e08`;
+  downloaded, zip test clean, contains `Payload/Harmonia.app/{Harmonia,Info.plist,Assets.car,fonts}`),
+  `Harmonia_0.1.0_x64-setup.exe` (4,600,798 bytes), `Harmonia-windows-portable.zip`
+  (6,586,020 bytes, contains `Harmonia.exe`), and `Harmonia.exe` (18,404,864 bytes).
+- Backend image tags `0.1.0`, `0.1`, `latest`, `main` at
+  `ghcr.io/evictedclient/harmonia-music-backend`; `0.1.0` manifest index lists
+  `linux/amd64` and `linux/arm64` (digest `sha256:ac8a0036…45bfe`).
+- Tag workflow runs: iOS `50095944075`, Windows `50095944102`, backend image
+  `50095944103`; main CI `50095933840` — all success.
+
 ## Done and merged on `main`
 
 - [x] Research: Soloist runtime and WebSocket API, 2026 Web API limits, iOS
@@ -43,9 +58,14 @@ Updated: 2026-12-17
   production fixture-leak check pass; GitHub CI (Linux + Windows jobs) passes.
 - iOS workflow compiles the Rust static library and Swift app on a macOS 15
   runner, packs `Payload/Harmonia.app` into an unsigned IPA and uploads the
-  artifact. The `v0.1.0` tag run attaches the IPA to the GitHub prerelease.
-- Backend image workflow builds and pushes the multi-arch image to
-  `ghcr.io/evictedclient/harmonia-music-backend`.
+  artifact. The `v0.1.0` tag run's tag-only release job attached
+  `Harmonia-0.1.0-unsigned.ipa` to the GitHub prerelease (run `50095944075`).
+- Windows release workflow built the Tauri app + NSIS installer, created the
+  portable zip with PowerShell `Compress-Archive`, and attached all three
+  assets to the prerelease (run `50095944102`).
+- Backend image workflow built and pushed the multi-arch image
+  (`linux/amd64`, `linux/arm64`) to GHCR with tags `0.1.0`, `0.1`, `latest`
+  (tag run `50095944103`).
 - Local Windows debug/release builds and a WASAPI loopback capture smoke test
   were run earlier; see `docs/SETUP.md`.
 
