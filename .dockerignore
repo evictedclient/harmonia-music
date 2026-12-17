@@ -1,0 +1,37 @@
+# Keep the build context small and never ship local secrets.
+.git
+.gitignore
+.worktrees
+**/node_modules
+**/target
+target
+**/dist
+**/.env
+**/.env.*
+!.env.example
+*.ipa
+*.pem
+*.key
+*.p12
+*.mobileprovision
+cookies.json
+cookie.txt
+token.json
+token.pickle
+client_secret.json
+secrets/
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# Not needed to compile the backend crate, but workspace manifests stay so
+# Cargo can load the workspace (apps/desktop/src-tauri is a workspace member).
+docs
+assets
+apps/ios
+apps/desktop/node_modules
+apps/desktop/src
+apps/desktop/dist
+deploy/oracle-cloud
