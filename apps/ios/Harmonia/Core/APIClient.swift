@@ -119,6 +119,7 @@ actor APIClient {
     private let store: SessionStore
     private let urlSession: URLSession
     private var refreshTask: Task<TokenPair, Error>?
+    private var sessionEpoch: UInt64 = 0
     private var authFailureHandler: (@Sendable () -> Void)?
 
     init(store: SessionStore = .shared) {
@@ -194,6 +195,7 @@ actor APIClient {
         if !forceRefresh && tokens.access_expires_at > harmoniaNowMs() + 30_000 {
             return tokens.access_token
         }
+        let epoch = sessionEpoch
         let task: Task<TokenPair, Error>
         if let existing = refreshTask {
             task = existing
@@ -208,6 +210,14 @@ actor APIClient {
         do {
             let pair = try await task.value
             refreshTask = nil
+            // A sign-out or a different sign-in can happen while refresh is in
+            // flight. Never write those tokens back into a cleared Keychain.
+            guard epoch == sessionEpoch,
+                  let current = store.loadTokens(),
+                  current.refresh_token == tokens.refresh_token,
+                  current.device.id == tokens.device.id else {
+                throw APIError(code: "not_signed_in", message: "Sign in first.")
+            }
             store.saveTokens(pair)
             return pair.access_token
         } catch {
@@ -381,8 +391,21 @@ actor APIClient {
         try await authorizedRequest(MeResponse.self, method: "GET", path: "/v1/me")
     }
 
-    func logout() async throws {
-        try await authorizedNoContent(method: "POST", path: "/v1/logout")
+    /// Stop any in-flight refresh from persisting tokens after sign-out.
+    func invalidateSession() {
+        sessionEpoch &+= 1
+        refreshTask?.cancel()
+        refreshTask = nil
+    }
+
+    /// Revoke the device with an explicit token so local tokens can be cleared
+    /// before the network call finishes.
+    func logout(accessToken: String) async throws {
+        let base = store.baseURL
+        let (data, http) = try await rawRequest(method: "POST", base: base, path: "/v1/logout", bodyData: nil, token: accessToken)
+        guard (200..<300).contains(http.statusCode) else {
+            throw Self.decodeError(data: data, status: http.statusCode)
+        }
     }
 
     func unlinkDevice(id: String) async throws {

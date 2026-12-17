@@ -432,6 +432,7 @@ final class AppModel: ObservableObject {
         let normalized = APIClient.normalizeBaseURL(base) ?? base
         store.saveBaseURL(normalized)
         self.baseURL = normalized
+        Task { [api] in await api.invalidateSession() }
         store.saveTokens(pair)
         session = pair
         me = MeResponse(
@@ -468,7 +469,10 @@ final class AppModel: ObservableObject {
     private func performSignOut(revoke: Bool, expired: Bool) async {
         let hadSession = session != nil
         let previousSession = session
+        let previousAccessToken = previousSession?.access_token
         session = nil
+        await api.invalidateSession()
+        store.clearTokens()
         me = nil
         devices = []
         wsConnected = false
@@ -481,10 +485,9 @@ final class AppModel: ObservableObject {
         lastPhoneTrackURI = nil
         localPlayer.stop()
         socket.disconnect()
-        if hadSession && revoke && previousSession != nil {
-            try? await api.logout()
+        if hadSession && revoke, let previousAccessToken {
+            try? await api.logout(accessToken: previousAccessToken)
         }
-        store.clearTokens()
         playback = nil
         connectDevices = []
         likedURIs = []
