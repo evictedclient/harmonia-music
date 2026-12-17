@@ -568,7 +568,7 @@ struct QueueSheet: View {
                                 }
                                 .tint(.lantern)
                             }
-                            if model.activeRoute == .local {
+                            if case .local = model.activeRoute {
                                 Text("Local queue controls: shuffle, repeat and next/previous are available in Now Playing. Spotify tracks cannot be added to the local queue.")
                                     .font(HF.body(12))
                                     .foregroundColor(.fog)

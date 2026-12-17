@@ -544,12 +544,12 @@ final class LocalAudioPlayer: NSObject, ObservableObject {
         let track = tracks[index]
         var queueSnapshot = QueueSnapshot()
         if let queue {
-            queueSnapshot.upcoming = queue.upcoming().compactMap { itemIndex in
+            queueSnapshot.upcoming = queue.upcoming.compactMap { itemIndex in
                 guard tracks.indices.contains(itemIndex) else { return nil }
                 let item = tracks[itemIndex]
                 return QueueEntry(uid: item.id, source: "local", track: item.asTrack())
             }
-            queueSnapshot.previous = queue.played().compactMap { itemIndex in
+            queueSnapshot.previous = queue.played.compactMap { itemIndex in
                 guard tracks.indices.contains(itemIndex) else { return nil }
                 let item = tracks[itemIndex]
                 return QueueEntry(uid: item.id, source: "local", track: item.asTrack())

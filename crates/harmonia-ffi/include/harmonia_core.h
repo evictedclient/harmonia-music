@@ -129,6 +129,17 @@ int32_t harmonia_queue_set_repeat(void *handle, const char *repeat);
 /* Jump to an item index. Returns the item index, or -1 if out of range. */
 int32_t harmonia_queue_jump(void *handle, int32_t item_index);
 
+/*
+ * Queue views for UIs. Item indices refer to the items array passed to
+ * harmonia_queue_replace(). Upcoming entries are in play order after the
+ * current item; played entries are most recent first. "at" returns -1 when
+ * the position is out of range; count functions return 0 for NULL handles.
+ */
+int32_t harmonia_queue_upcoming_count(void *handle);
+int32_t harmonia_queue_upcoming_at(void *handle, int32_t position);
+int32_t harmonia_queue_played_count(void *handle);
+int32_t harmonia_queue_played_at(void *handle, int32_t position);
+
 #ifdef __cplusplus
 }
 #endif

@@ -186,4 +186,26 @@ final class HarmoniaQueue {
         let value = harmonia_queue_jump(handle, Int32(index))
         return value >= 0 ? Int(value) : nil
     }
+
+    /// Item indices queued after the current item, in play order.
+    var upcoming: [Int] {
+        guard let handle else { return [] }
+        let count = Int(harmonia_queue_upcoming_count(handle))
+        guard count > 0 else { return [] }
+        return (0..<count).compactMap { position in
+            let value = harmonia_queue_upcoming_at(handle, Int32(position))
+            return value >= 0 ? Int(value) : nil
+        }
+    }
+
+    /// Item indices already played in this pass, most recent first.
+    var played: [Int] {
+        guard let handle else { return [] }
+        let count = Int(harmonia_queue_played_count(handle))
+        guard count > 0 else { return [] }
+        return (0..<count).compactMap { position in
+            let value = harmonia_queue_played_at(handle, Int32(position))
+            return value >= 0 ? Int(value) : nil
+        }
+    }
 }

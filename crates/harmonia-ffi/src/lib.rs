@@ -405,6 +405,68 @@ pub extern "C" fn harmonia_queue_jump(handle: *mut c_void, item_index: i32) -> i
     .unwrap_or(-1)
 }
 
+/// Number of items queued after the current item (in play order).
+#[no_mangle]
+pub extern "C" fn harmonia_queue_upcoming_count(handle: *mut c_void) -> i32 {
+    if handle.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let state = unsafe { &*(handle as *const FfiQueue) };
+        state.queue.upcoming().len() as i32
+    }))
+    .unwrap_or(0)
+}
+
+/// Item index of the `position`-th upcoming entry, or -1 when out of range.
+#[no_mangle]
+pub extern "C" fn harmonia_queue_upcoming_at(handle: *mut c_void, position: i32) -> i32 {
+    if handle.is_null() || position < 0 {
+        return -1;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let state = unsafe { &*(handle as *const FfiQueue) };
+        state
+            .queue
+            .upcoming()
+            .get(position as usize)
+            .map(|index| *index as i32)
+            .unwrap_or(-1)
+    }))
+    .unwrap_or(-1)
+}
+
+/// Number of items already played in this pass (most recent first).
+#[no_mangle]
+pub extern "C" fn harmonia_queue_played_count(handle: *mut c_void) -> i32 {
+    if handle.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let state = unsafe { &*(handle as *const FfiQueue) };
+        state.queue.played().len() as i32
+    }))
+    .unwrap_or(0)
+}
+
+/// Item index of the `position`-th played entry, or -1 when out of range.
+#[no_mangle]
+pub extern "C" fn harmonia_queue_played_at(handle: *mut c_void, position: i32) -> i32 {
+    if handle.is_null() || position < 0 {
+        return -1;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let state = unsafe { &*(handle as *const FfiQueue) };
+        state
+            .queue
+            .played()
+            .get(position as usize)
+            .map(|index| *index as i32)
+            .unwrap_or(-1)
+    }))
+    .unwrap_or(-1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,6 +735,35 @@ mod tests {
         }
         seen.sort_unstable();
         assert_eq!(seen, (0..10).collect::<Vec<i32>>());
+        harmonia_queue_free(handle);
+    }
+
+    #[test]
+    fn queue_upcoming_and_played_views() {
+        let handle = harmonia_queue_new();
+        assert_eq!(harmonia_queue_upcoming_count(ptr::null_mut()), 0);
+        assert_eq!(harmonia_queue_upcoming_at(ptr::null_mut(), 0), -1);
+        assert_eq!(harmonia_queue_played_count(ptr::null_mut()), 0);
+        assert_eq!(harmonia_queue_played_at(ptr::null_mut(), 0), -1);
+
+        let items = c_string(r#"["a","b","c","d"]"#);
+        let repeat_off = c_string("off");
+        harmonia_queue_replace(handle, items.as_ptr(), 1, 0, repeat_off.as_ptr(), 0);
+        assert_eq!(harmonia_queue_current(handle), 1);
+        assert_eq!(harmonia_queue_upcoming_count(handle), 2);
+        assert_eq!(harmonia_queue_upcoming_at(handle, 0), 2);
+        assert_eq!(harmonia_queue_upcoming_at(handle, 1), 3);
+        assert_eq!(harmonia_queue_upcoming_at(handle, 2), -1);
+        assert_eq!(harmonia_queue_played_count(handle), 1);
+        assert_eq!(harmonia_queue_played_at(handle, 0), 0);
+
+        assert_eq!(harmonia_queue_next(handle, 0), 2);
+        assert_eq!(harmonia_queue_played_count(handle), 2);
+        assert_eq!(harmonia_queue_played_at(handle, 0), 1);
+        assert_eq!(harmonia_queue_played_at(handle, 1), 0);
+        assert_eq!(harmonia_queue_upcoming_count(handle), 1);
+        assert_eq!(harmonia_queue_upcoming_at(handle, 0), 3);
+
         harmonia_queue_free(handle);
     }
 }
