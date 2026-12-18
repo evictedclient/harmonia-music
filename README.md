@@ -32,7 +32,8 @@ the system design.
 ## Downloads
 
 Latest release: <https://github.com/evictedclient/harmonia-music/releases/latest>
-(`v0.2.5`). `v0.2.5` makes the Windows visualiser capture only Soloist's audio
+(`v0.2.5`; the v0.2.4 → v0.2.5 desktop auto-update was verified live on
+Windows). `v0.2.5` makes the Windows visualiser capture only Soloist's audio
 with WASAPI process loopback (Windows 11 / build 20348 or newer), shows `Live
 from the song` while the song is audible, returns to `Ambient` after 1.2 s of
 silence, and shows `Visuals paused` with `Visuals start when Soloist is

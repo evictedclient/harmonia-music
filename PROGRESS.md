@@ -56,6 +56,36 @@ Updated: 2026-12-18
   Soloist lock with the generation check so an old monitor/stop cannot clear a
   new Soloist's PID, a long frame gap resets the live signal tail, and
   USAGE/DESIGN describe the 1.2 s audible-signal rule.
+- Final working-tree UI checks on the rebuilt debug app covered stopping
+  Soloist while the song was playing: the badge returned to `Ambient`
+  (`is-live` false), `Visuals paused` stayed with the reason tooltip, and the
+  full-stage overlay showed the same note and tooltip.
+- Published as a normal release on 2026-12-18: tag `v0.2.5` on `main` commit
+  `e7bea03`, <https://github.com/evictedclient/harmonia-music/releases/tag/v0.2.5>.
+  `/releases/latest` resolves to `v0.2.5`; the release notes describe the
+  visualiser changes. Runs all succeeded: Windows `50346098462`, iOS
+  `50346098295`, backend tag `50346098296`, main CI `50346074164`, main
+  backend `50346074464`. Six assets verified (all URLs 200): IPA 2,473,153
+  bytes SHA-256 `7ab26206…3ad36a` (`Info.plist` 0.2.5 build 7), installer
+  5,083,820 bytes SHA-256 `2a23cba0…838e02eb`, `.sig` 436 bytes, `latest.json`
+  904 bytes (version 0.2.5, URL and signature match the uploaded `.sig`),
+  portable zip 7,629,481 bytes, `Harmonia.exe` 21,026,816 bytes. The backend
+  tag run built the multi-arch 0.2.5 image (`0.2.5`/`0.2`/`latest`, digest
+  `sha256:9005410b…47398b`); backend source is unchanged and the live VM
+  stays on 0.2.4.
+- Live Windows auto-update v0.2.4 → v0.2.5: launching the installed 0.2.4
+  app started one Soloist tree (pid 17936 parent 30036, child 27876), then
+  the start-up check updated the installed exe to FileVersion 0.2.5 and
+  relaunched it (new pid 21676, one Soloist tree pid 30332 parent 21676,
+  child 30668, no orphan). Settings → Account showed `Connected` and
+  `Harmonia 0.2.5 protocol v1`; the stage started paused with `Ambient`. Play
+  showed `Live from the song`; Stop Soloist while playing changed the panel
+  to `Stopped` and the stage to `Ambient` with `Visuals paused` (tooltip
+  `Visuals start when Soloist is running.`). Start Soloist returned to
+  `Running` (local socket 55083) with a new Soloist tree (root 21316, child
+  29976 under 21676); the note cleared, Play showed `Live from the song`, and
+  Pause returned to `Ambient`. Console was clean; the app closed gracefully
+  and stopped Soloist.
 
 ## Release v0.2.4
 
@@ -416,6 +446,10 @@ Updated: 2026-12-18
       rollback, foreground phone reconnect, visualizer capture reconciliation
       and Windows SMTC media session; live v0.2.3 -> v0.2.4 auto-update,
       backend 0.2.4 deploy and SMTC controls verified.
+- [x] 0.2.5: Soloist-only WASAPI process-loopback visualiser, "Live from the
+      song" badge with 1.2 s tail, "Visuals paused" reason when Soloist is
+      stopped, version bump with iOS build 7, and live v0.2.4 -> v0.2.5
+      auto-update verified.
 
 ## Verified
 
@@ -476,6 +510,15 @@ Updated: 2026-12-18
   passed 16 integration tests (incl. new `devices_stay_independent_and_sign_out_pauses_playback`),
   `cargo check -p harmonia-backend -p harmonia-desktop` and desktop
   `npm run build` passed.
+- v0.2.4 -> v0.2.5 desktop auto-update on Windows: launching the installed
+  0.2.4 app updated it to FileVersion 0.2.5 (new pid 21676) and started one
+  Soloist tree under the new app (root 30332 parent 21676, child 30668, no
+  orphan). Settings → Account showed `Connected` and `Harmonia 0.2.5
+  protocol v1`. In working-tree debug and installed 0.2.5 UI tests, the stage
+  badge showed `Live from the song` when playing, `Ambient` when paused, and
+  `Visuals paused` with the tooltip `Visuals start when Soloist is running.`
+  when Soloist was stopped (paused or mid-song); restarting Soloist restored
+  capture on a new socket (55083) and `Live from the song` after Play.
 - Local Windows debug/release builds and a WASAPI loopback capture smoke test
   were run earlier; see `docs/SETUP.md`.
 
@@ -499,8 +542,10 @@ Updated: 2026-12-18
   pass cargo check and backend tests.
 - iOS Swift compiles on the macOS CI runner and the workflow packs/uploads the
   unsigned IPA, but no simulator or device UI run was done locally.
-- Hand-driven desktop UI click-through; automated builds and screenshots exist,
-  but the current release was not clicked through end to end.
+- Desktop UI was driven through the visualiser states (playing, paused,
+  stopped, restarted and stop while playing) in the working-tree debug build
+  and installed v0.2.5; the rest of the app was not clicked through end to
+  end in this release.
 - Local Docker/Caddy run on Windows (no local Docker daemon). The live
   Oracle VM uses the existing host Caddy instead of the repository's bundled
   Caddy.
