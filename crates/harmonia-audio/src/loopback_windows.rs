@@ -1,66 +1,52 @@
-//! Windows WASAPI loopback capture (system mix of the default render device).
+//! Windows WASAPI process loopback capture.
 //!
-//! The capture thread initializes COM, opens the default output endpoint in
-//! shared loopback mode, converts packets to mono `f32`, runs the analyser and
-//! emits frames at ~30 fps. It never writes audio to disk.
+//! The capture thread initializes COM, activates a process-loopback client for
+//! one process and its child processes (for Harmonia, Soloist), converts
+//! packets to mono `f32`, runs the analyser and emits frames at ~30 fps. Audio
+//! from other apps on the default output device is not captured. It never
+//! writes audio to disk.
 
 use crate::{Analyzer, AnalyzerConfig, AudioError, SpectrumFrame};
-use std::ffi::c_void;
+use std::mem::size_of;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows::core::HRESULT;
+use windows::core::{implement, HRESULT, IUnknown, Interface};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    WAVEFORMATEX,
+    ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
+    IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
+    IAudioCaptureClient, IAudioClient, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
+    AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX, WAVE_FORMAT_PCM,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-    COINIT_MULTITHREADED,
+    CoInitializeEx, CoUninitialize, IAgileObject, IAgileObject_Impl, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Variant::VT_BLOB;
 
 use super::LoopbackHandle;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(6);
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const SILENCE_AFTER: Duration = Duration::from_millis(80);
-/// 100 ms shared-mode loopback buffer, in 100 ns units.
-const BUFFER_DURATION_100NS: i64 = 1_000_000;
-const WAVE_FORMAT_PCM: u16 = 1;
-const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
-const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
-const MAX_CHANNELS: usize = 16;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SampleFormat {
-    Float32,
-    Int16,
-    Int24,
-    Int32,
-}
-
-impl SampleFormat {
-    fn bytes(self) -> usize {
-        match self {
-            SampleFormat::Float32 | SampleFormat::Int32 => 4,
-            SampleFormat::Int16 => 2,
-            SampleFormat::Int24 => 3,
-        }
-    }
-}
+const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(5);
+const SAMPLE_RATE: u32 = 48_000;
+const CHANNELS: usize = 2;
+const BYTES_PER_SAMPLE: usize = 2;
 
 #[derive(Debug, Clone, Copy)]
 struct MixInfo {
     sample_rate: u32,
     channels: usize,
     block_align: usize,
-    format: SampleFormat,
 }
 
 /// Owns the COM apartment initialized for the capture thread.
@@ -99,19 +85,181 @@ impl Drop for ComGuard {
     }
 }
 
-/// Frees the mix-format block allocated by `IAudioClient::GetMixFormat`.
-struct MixFormatGuard(*mut WAVEFORMATEX);
+/// The activated client is only used on the capture thread after activation.
+/// This wrapper lets the completion callback pass it through a channel.
+struct SendAudioClient(IAudioClient);
 
-impl Drop for MixFormatGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: CoTaskMemFree releases memory returned by GetMixFormat.
-            unsafe { CoTaskMemFree(Some(self.0 as *const c_void)) };
+// SAFETY: the client is consumed on the same thread that called
+// `ActivateAudioInterfaceAsync`; the wrapper only crosses the callback channel.
+unsafe impl Send for SendAudioClient {}
+
+#[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
+struct ActivationHandler {
+    tx: Mutex<Option<SyncSender<Result<SendAudioClient, AudioError>>>>,
+}
+
+impl IActivateAudioInterfaceCompletionHandler_Impl for ActivationHandler_Impl {
+    fn ActivateCompleted(
+        &self,
+        activate_operation: Option<&IActivateAudioInterfaceAsyncOperation>,
+    ) -> windows::core::Result<()> {
+        let result = activation_result(activate_operation);
+        if let Ok(mut tx) = self.tx.lock() {
+            if let Some(tx) = tx.take() {
+                let _ = tx.send(result);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl IAgileObject_Impl for ActivationHandler_Impl {}
+
+fn activation_result(
+    activate_operation: Option<&IActivateAudioInterfaceAsyncOperation>,
+) -> Result<SendAudioClient, AudioError> {
+    let Some(operation) = activate_operation else {
+        return Err(AudioError::DeviceError(
+            "process loopback activation returned no operation".into(),
+        ));
+    };
+    let mut activation_result = HRESULT(0);
+    let mut activated: Option<IUnknown> = None;
+    // SAFETY: `operation` is the activation operation passed by WASAPI.
+    unsafe { operation.GetActivateResult(&mut activation_result, &mut activated) }.map_err(
+        |error| {
+            AudioError::DeviceError(format!(
+                "process loopback activation result failed: {error}"
+            ))
+        },
+    )?;
+    activation_result
+        .ok()
+        .map_err(|error| AudioError::DeviceError(format!("process loopback activation failed: {error}")))?;
+    let activated = activated.ok_or_else(|| {
+        AudioError::DeviceError("process loopback activation returned no audio client".into())
+    })?;
+    let client: IAudioClient = activated.cast().map_err(|error| {
+        AudioError::DeviceError(format!(
+            "activated interface is not an audio client: {error}"
+        ))
+    })?;
+    Ok(SendAudioClient(client))
+}
+
+/// Minimal `PROPVARIANT` with `vt = VT_BLOB` pointing at the activation
+/// params. `windows::core::PROPVARIANT` is opaque and its `Drop` would try to
+/// free this stack blob, so the API receives this borrowed layout instead.
+#[repr(C)]
+struct PropVariantBlob {
+    vt: u16,
+    reserved1: u16,
+    reserved2: u16,
+    reserved3: u16,
+    blob: Blob,
+}
+
+#[repr(C)]
+struct Blob {
+    cb_size: u32,
+    p_blob_data: *mut u8,
+}
+
+impl PropVariantBlob {
+    fn new(params: &mut AUDIOCLIENT_ACTIVATION_PARAMS) -> Self {
+        Self {
+            vt: VT_BLOB.0,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+            blob: Blob {
+                cb_size: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+                p_blob_data: (params as *mut AUDIOCLIENT_ACTIVATION_PARAMS).cast::<u8>(),
+            },
         }
     }
 }
 
+/// Fixed capture format: 48 kHz stereo 16-bit PCM. WASAPI converts the target
+/// process's audio to this format, so it works with any output device format.
+fn capture_format() -> WAVEFORMATEX {
+    let block_align = (CHANNELS * BYTES_PER_SAMPLE) as u16;
+    WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: CHANNELS as u16,
+        nSamplesPerSec: SAMPLE_RATE,
+        nAvgBytesPerSec: SAMPLE_RATE * block_align as u32,
+        nBlockAlign: block_align,
+        wBitsPerSample: (BYTES_PER_SAMPLE * 8) as u16,
+        cbSize: 0,
+    }
+}
+
+fn capture_info() -> MixInfo {
+    MixInfo {
+        sample_rate: SAMPLE_RATE,
+        channels: CHANNELS,
+        block_align: CHANNELS * BYTES_PER_SAMPLE,
+    }
+}
+
+/// Activate a process-loopback `IAudioClient` that captures render audio from
+/// `process_id` and all of its child processes.
+fn activate_process_loopback(process_id: u32) -> Result<IAudioClient, AudioError> {
+    // Boxed so a timed-out activation that completes later never holds a
+    // pointer into an expired stack frame.
+    let mut params = Box::new(AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                TargetProcessId: process_id,
+                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+            },
+        },
+    });
+    let variant = Box::new(PropVariantBlob::new(&mut params));
+
+    let (tx, rx) = mpsc::sync_channel::<Result<SendAudioClient, AudioError>>(1);
+    let handler: IActivateAudioInterfaceCompletionHandler = ActivationHandler {
+        tx: Mutex::new(Some(tx)),
+    }
+    .into();
+
+    // SAFETY: COM is initialized on this thread. `VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`
+    // and the VT_BLOB PROPVARIANT layout follow the documented process
+    // loopback contract; both remain alive until activation completes.
+    let operation = unsafe {
+        ActivateAudioInterfaceAsync(
+            VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+            &IAudioClient::IID,
+            Some((&*variant as *const PropVariantBlob).cast()),
+            &handler,
+        )
+    }
+    .map_err(|error| {
+        AudioError::DeviceError(format!(
+            "cannot activate audio capture for process {process_id}: {error}"
+        ))
+    })?;
+
+    let activated = match rx.recv_timeout(ACTIVATION_TIMEOUT) {
+        Ok(result) => result,
+        Err(_) => {
+            // Activation may still complete on another thread; keep the
+            // borrowed activation parameters alive for the pending call.
+            std::mem::forget(params);
+            std::mem::forget(variant);
+            return Err(AudioError::DeviceError(
+                "process loopback activation timed out".into(),
+            ));
+        }
+    };
+    drop(operation);
+    Ok(activated?.0)
+}
+
 pub(super) fn start(
+    process_id: u32,
     config: AnalyzerConfig,
     mut on_frame: impl FnMut(SpectrumFrame) + Send + 'static,
 ) -> Result<LoopbackHandle, AudioError> {
@@ -125,10 +273,17 @@ pub(super) fn start(
     let ready_for_error = ready_tx.clone();
 
     let join = thread::Builder::new()
-        .name("harmonia-loopback".to_string())
+        .name("harmonia-process-loopback".to_string())
         .spawn(move || {
             let mut callback = |frame: SpectrumFrame| on_frame(frame);
-            match run_capture(config, &thread_stop, &thread_running, &ready_tx, &mut callback) {
+            match run_capture(
+                process_id,
+                config,
+                &thread_stop,
+                &thread_running,
+                &ready_tx,
+                &mut callback,
+            ) {
                 Ok(()) => {}
                 Err(error) => {
                     // If initialization failed, the starter is still waiting
@@ -136,7 +291,7 @@ pub(super) fn start(
                     if ready_for_error.try_send(Err(error.clone())).is_ok() {
                         // Reported to start(); nothing more to log.
                     } else {
-                        tracing::warn!(%error, "WASAPI loopback capture stopped");
+                        tracing::warn!(%error, process_id, "WASAPI process loopback capture stopped");
                     }
                 }
             }
@@ -159,6 +314,7 @@ pub(super) fn start(
 }
 
 fn run_capture(
+    process_id: u32,
     config: AnalyzerConfig,
     stop: &AtomicBool,
     running: &AtomicBool,
@@ -168,45 +324,20 @@ fn run_capture(
     let _com = ComGuard::init()?;
 
     // SAFETY: COM is initialized for this thread. All calls below use valid
-    // interfaces obtained from the audio endpoint; buffers are copied before
+    // interfaces obtained from the audio activation; buffers are copied before
     // `ReleaseBuffer` returns them to WASAPI.
     unsafe {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|error| {
-                AudioError::DeviceError(format!("cannot create audio device enumerator: {error}"))
-            })?;
-        let device = enumerator
-            .GetDefaultAudioEndpoint(eRender, eConsole)
-            .map_err(|error| {
-                // HRESULT_FROM_WIN32(ERROR_NOT_FOUND) = 0x80070490: no active
-                // render endpoint exists (no speakers, all disabled, ...).
-                if error.code() == HRESULT::from_win32(0x490) {
-                    AudioError::NoOutputDevice
-                } else {
-                    AudioError::DeviceError(format!("cannot open default output device: {error}"))
-                }
-            })?;
-        let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(|error| {
-            AudioError::DeviceError(format!("cannot activate audio client: {error}"))
-        })?;
+        let client = activate_process_loopback(process_id)?;
+        let format = capture_format();
+        let info = capture_info();
 
-        let raw_format = client.GetMixFormat().map_err(|error| {
-            AudioError::DeviceError(format!("cannot read output mix format: {error}"))
-        })?;
-        let format_guard = MixFormatGuard(raw_format);
-        let info = parse_mix_format(format_guard.0)?;
-
+        let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
+            | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+            | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
         client
-            .Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_LOOPBACK,
-                BUFFER_DURATION_100NS,
-                0,
-                format_guard.0,
-                None,
-            )
+            .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &format, None)
             .map_err(|error| {
-                AudioError::DeviceError(format!("cannot initialize loopback capture: {error}"))
+                AudioError::DeviceError(format!("cannot initialize process loopback capture: {error}"))
             })?;
         let capture: IAudioCaptureClient = client.GetService().map_err(|error| {
             AudioError::DeviceError(format!("cannot obtain capture service: {error}"))
@@ -216,7 +347,7 @@ fn run_capture(
             .map_err(|error| AudioError::DeviceError(format!("analyzer setup failed: {error}")))?;
 
         client.Start().map_err(|error| {
-            AudioError::DeviceError(format!("cannot start loopback capture: {error}"))
+            AudioError::DeviceError(format!("cannot start process loopback capture: {error}"))
         })?;
 
         running.store(true, Ordering::SeqCst);
@@ -225,10 +356,10 @@ fn run_capture(
             return Ok(());
         }
         tracing::debug!(
+            process_id,
             sample_rate = info.sample_rate,
             channels = info.channels,
-            format = ?info.format,
-            "WASAPI loopback capture started"
+            "WASAPI process loopback capture started"
         );
 
         let mut mono: Vec<f32> = Vec::with_capacity(8192);
@@ -295,7 +426,7 @@ fn run_capture(
                     last_packet_at = Instant::now();
                     produced_audio = true;
                     // Bound the work done per wake-up while still draining
-                    // quickly enough that the 100 ms buffer never overflows.
+                    // quickly enough that the capture buffer never overflows.
                     if last_emit.elapsed() >= FRAME_INTERVAL {
                         break;
                     }
@@ -308,9 +439,9 @@ fn run_capture(
 
             if last_emit.elapsed() >= FRAME_INTERVAL {
                 if !produced_audio && last_packet_at.elapsed() >= SILENCE_AFTER {
-                    // WASAPI loopback often stops delivering packets when
-                    // nothing is rendering. Feed zeros so the visualiser decays
-                    // in real time instead of freezing on the last frame.
+                    // Process loopback stops delivering packets when the target
+                    // process is silent or paused. Feed zeros so the visualiser
+                    // decays in real time instead of freezing on the last frame.
                     last_frame = Some(analyzer.process(&silence, info.sample_rate));
                 }
                 if let Some(frame) = &last_frame {
@@ -323,7 +454,7 @@ fn run_capture(
         }
 
         let _ = client.Stop();
-        tracing::debug!("WASAPI loopback capture stopped");
+        tracing::debug!(process_id, "WASAPI process loopback capture stopped");
 
         match failure {
             Some(error) => Err(error),
@@ -332,74 +463,7 @@ fn run_capture(
     }
 }
 
-/// Read the format tag and layout from a `WAVEFORMATEX`/`WAVEFORMATEXTENSIBLE`.
-///
-/// # Safety
-/// `format` must point to a valid mix-format block returned by WASAPI.
-unsafe fn parse_mix_format(format: *const WAVEFORMATEX) -> Result<MixInfo, AudioError> {
-    if format.is_null() {
-        return Err(AudioError::DeviceError(
-            "output mix format was null".to_string(),
-        ));
-    }
-    let raw = &*format;
-    let mut format_code = raw.wFormatTag as u32;
-
-    if raw.wFormatTag == WAVE_FORMAT_EXTENSIBLE {
-        // WAVEFORMATEXTENSIBLE: WAVEFORMATEX (18 bytes) + wValidBitsPerSample
-        // (2) + dwChannelMask (4) + SubFormat GUID (16). The first four bytes
-        // of the GUID hold the format tag on little-endian Windows.
-        if raw.cbSize < 22 {
-            return Err(AudioError::DeviceError(
-                "extensible mix format is truncated".to_string(),
-            ));
-        }
-        let base = format as *const u8;
-        format_code = ptr::read_unaligned(base.add(24) as *const u32);
-    }
-
-    let bits = raw.wBitsPerSample;
-    let sample_format = match (format_code, bits) {
-        (code, 32) if code == WAVE_FORMAT_IEEE_FLOAT as u32 => SampleFormat::Float32,
-        (code, 16) if code == WAVE_FORMAT_PCM as u32 => SampleFormat::Int16,
-        (code, 24) if code == WAVE_FORMAT_PCM as u32 => SampleFormat::Int24,
-        (code, 32) if code == WAVE_FORMAT_PCM as u32 => SampleFormat::Int32,
-        _ => {
-            return Err(AudioError::DeviceError(format!(
-                "unsupported output mix format (tag {format_code:#x}, {bits} bits)"
-            )));
-        }
-    };
-
-    let channels = raw.nChannels as usize;
-    if channels == 0 || channels > MAX_CHANNELS {
-        return Err(AudioError::DeviceError(format!(
-            "unsupported output channel count: {channels}"
-        )));
-    }
-    let bytes = sample_format.bytes();
-    let block_align = raw.nBlockAlign as usize;
-    if block_align < channels * bytes {
-        return Err(AudioError::DeviceError(format!(
-            "invalid mix block alignment: {block_align} bytes for {channels} channels"
-        )));
-    }
-    let sample_rate = raw.nSamplesPerSec;
-    if !(8_000..=192_000).contains(&sample_rate) {
-        return Err(AudioError::DeviceError(format!(
-            "unsupported output sample rate: {sample_rate} Hz"
-        )));
-    }
-
-    Ok(MixInfo {
-        sample_rate,
-        channels,
-        block_align,
-        format: sample_format,
-    })
-}
-
-/// Convert interleaved device audio to mono `f32` samples.
+/// Convert interleaved 16-bit PCM capture audio to mono `f32` samples.
 fn decode_packet(data: *const u8, frames: usize, info: &MixInfo, mono: &mut Vec<f32>) {
     mono.clear();
     if frames == 0 {
@@ -409,15 +473,15 @@ fn decode_packet(data: *const u8, frames: usize, info: &MixInfo, mono: &mut Vec<
     let inv_channels = 1.0f32 / info.channels as f32;
 
     // SAFETY: WASAPI guarantees `frames * block_align` readable bytes at
-    // `data` until ReleaseBuffer. `block_align >= channels * bytes` was
-    // validated in parse_mix_format.
+    // `data` until ReleaseBuffer, and `block_align` is `channels * 2` for the
+    // fixed capture format.
     unsafe {
         for frame in 0..frames {
             let frame_ptr = data.add(frame * info.block_align);
             let mut sum = 0.0f32;
             for channel in 0..info.channels {
-                let sample_ptr = frame_ptr.add(channel * info.format.bytes());
-                sum += read_sample(sample_ptr, info.format);
+                let sample_ptr = frame_ptr.add(channel * BYTES_PER_SAMPLE);
+                sum += ptr::read_unaligned(sample_ptr as *const i16) as f32 / 32_768.0;
             }
             let value = sum * inv_channels;
             mono.push(if value.is_finite() {
@@ -429,150 +493,80 @@ fn decode_packet(data: *const u8, frames: usize, info: &MixInfo, mono: &mut Vec<
     }
 }
 
-/// # Safety
-/// `ptr` must point to a readable sample in the given format.
-unsafe fn read_sample(ptr: *const u8, format: SampleFormat) -> f32 {
-    match format {
-        SampleFormat::Float32 => {
-            let value = ptr::read_unaligned(ptr as *const f32);
-            if value.is_finite() {
-                value.clamp(-2.0, 2.0)
-            } else {
-                0.0
-            }
-        }
-        SampleFormat::Int16 => ptr::read_unaligned(ptr as *const i16) as f32 / 32_768.0,
-        SampleFormat::Int24 => {
-            let b0 = *ptr as i32;
-            let b1 = *ptr.add(1) as i32;
-            let b2 = *ptr.add(2) as i32;
-            let raw = b0 | (b1 << 8) | (b2 << 16);
-            let signed = (raw << 8) >> 8; // sign-extend 24 bits
-            signed as f32 / 8_388_608.0
-        }
-        SampleFormat::Int32 => ptr::read_unaligned(ptr as *const i32) as f32 / 2_147_483_648.0,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn base_format(tag: u16, bits: u16, channels: u16, rate: u32) -> WAVEFORMATEX {
-        WAVEFORMATEX {
-            wFormatTag: tag,
-            nChannels: channels,
-            nSamplesPerSec: rate,
-            nAvgBytesPerSec: rate * (bits as u32 / 8) * channels as u32,
-            nBlockAlign: (bits / 8) * channels,
-            wBitsPerSample: bits,
-            cbSize: 0,
-        }
-    }
-
     #[test]
-    fn parses_float_and_pcm_mix_formats() {
-        let float_fmt = base_format(WAVE_FORMAT_IEEE_FLOAT, 32, 2, 48_000);
-        let info = unsafe { parse_mix_format(&float_fmt) }.unwrap();
-        assert_eq!(info.format, SampleFormat::Float32);
-        assert_eq!(info.channels, 2);
-        assert_eq!(info.block_align, 8);
+    fn capture_format_is_stereo_pcm16_48k() {
+        // WAVEFORMATEX is a packed struct; copy fields before referencing them.
+        let format = capture_format();
+        let tag = format.wFormatTag;
+        let channels = format.nChannels;
+        let rate = format.nSamplesPerSec;
+        let bits = format.wBitsPerSample;
+        let block_align = format.nBlockAlign;
+        let bytes_per_sec = format.nAvgBytesPerSec;
+        assert_eq!(tag, WAVE_FORMAT_PCM as u16);
+        assert_eq!(channels, 2);
+        assert_eq!(rate, 48_000);
+        assert_eq!(bits, 16);
+        assert_eq!(block_align, 4);
+        assert_eq!(bytes_per_sec, 192_000);
+        let info = capture_info();
         assert_eq!(info.sample_rate, 48_000);
-
-        let pcm16 = base_format(WAVE_FORMAT_PCM, 16, 2, 44_100);
-        let info = unsafe { parse_mix_format(&pcm16) }.unwrap();
-        assert_eq!(info.format, SampleFormat::Int16);
+        assert_eq!(info.channels, 2);
         assert_eq!(info.block_align, 4);
-
-        let pcm24 = base_format(WAVE_FORMAT_PCM, 24, 1, 96_000);
-        assert_eq!(unsafe { parse_mix_format(&pcm24) }.unwrap().format, SampleFormat::Int24);
-
-        let pcm32 = base_format(WAVE_FORMAT_PCM, 32, 2, 48_000);
-        assert_eq!(unsafe { parse_mix_format(&pcm32) }.unwrap().format, SampleFormat::Int32);
     }
 
     #[test]
-    fn rejects_unknown_mix_format() {
-        let unsupported = base_format(0x0055, 16, 2, 48_000); // MP3 tag, not a mix format
-        assert!(unsafe { parse_mix_format(&unsupported) }.is_err());
-
-        let mut no_channels = base_format(WAVE_FORMAT_PCM, 16, 0, 48_000);
-        no_channels.nBlockAlign = 0;
-        assert!(unsafe { parse_mix_format(&no_channels) }.is_err());
-
-        let bad_rate = base_format(WAVE_FORMAT_PCM, 16, 2, 0);
-        assert!(unsafe { parse_mix_format(&bad_rate) }.is_err());
-
-        assert!(unsafe { parse_mix_format(ptr::null()) }.is_err());
-    }
-
-    #[test]
-    fn decodes_float_stereo_to_mono() {
-        let samples: [f32; 4] = [1.0, -1.0, 0.5, 0.5];
-        let info = MixInfo {
-            sample_rate: 48_000,
-            channels: 2,
-            block_align: 8,
-            format: SampleFormat::Float32,
+    fn propvariant_blob_matches_native_layout() {
+        let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                    TargetProcessId: 1234,
+                    ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+                },
+            },
         };
-        let mut mono = Vec::new();
-        decode_packet(samples.as_ptr() as *const u8, 2, &info, &mut mono);
-        assert_eq!(mono, vec![0.0, 0.5]);
+        let variant = PropVariantBlob::new(&mut params);
+        assert_eq!(variant.vt, 65);
+        assert_eq!(
+            variant.blob.cb_size as usize,
+            size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>()
+        );
+        assert_eq!(
+            variant.blob.p_blob_data,
+            (&mut params as *mut AUDIOCLIENT_ACTIVATION_PARAMS).cast::<u8>()
+        );
+        assert_eq!(
+            size_of::<PropVariantBlob>(),
+            size_of::<windows::core::PROPVARIANT>()
+        );
+        assert_eq!(
+            std::mem::align_of::<PropVariantBlob>(),
+            std::mem::align_of::<windows::core::PROPVARIANT>()
+        );
     }
 
     #[test]
-    fn decodes_pcm16_and_pcm24() {
+    fn decodes_pcm16_stereo_to_mono() {
         let pcm16: [i16; 4] = [16_384, 16_384, -16_384, -16_384];
-        let info16 = MixInfo {
-            sample_rate: 44_100,
-            channels: 2,
-            block_align: 4,
-            format: SampleFormat::Int16,
-        };
+        let info = capture_info();
         let mut mono = Vec::new();
-        decode_packet(pcm16.as_ptr() as *const u8, 2, &info16, &mut mono);
+        decode_packet(pcm16.as_ptr() as *const u8, 2, &info, &mut mono);
         assert!((mono[0] - 0.5).abs() < 1e-4);
         assert!((mono[1] + 0.5).abs() < 1e-4);
-
-        // 24-bit stereo frames: +0.5 then -0.5 (0x400000 and 0xC00000 LE).
-        let bytes: [u8; 12] = [
-            0x00, 0x00, 0x40, 0x00, 0x00, 0x40, // L +0.5, R +0.5
-            0x00, 0x00, 0xC0, 0x00, 0x00, 0xC0, // L -0.5, R -0.5
-        ];
-        let info24 = MixInfo {
-            sample_rate: 48_000,
-            channels: 2,
-            block_align: 6,
-            format: SampleFormat::Int24,
-        };
-        decode_packet(bytes.as_ptr(), 2, &info24, &mut mono);
-        assert!((mono[0] - 0.5).abs() < 1e-4, "mono={mono:?}");
-        assert!((mono[1] + 0.5).abs() < 1e-4, "mono={mono:?}");
     }
 
     #[test]
-    fn decodes_pcm32_and_clamps_bad_floats() {
-        let pcm32: [i32; 2] = [i32::MAX / 2, i32::MIN / 2];
-        let info = MixInfo {
-            sample_rate: 48_000,
-            channels: 1,
-            block_align: 4,
-            format: SampleFormat::Int32,
-        };
+    fn decodes_only_whole_frames() {
+        let pcm16: [i16; 2] = [32_767, -32_768];
+        let info = capture_info();
         let mut mono = Vec::new();
-        decode_packet(pcm32.as_ptr() as *const u8, 2, &info, &mut mono);
-        assert!((mono[0] - 0.5).abs() < 1e-4);
-        assert!((mono[1] + 0.5).abs() < 1e-4);
-
-        let weird: [f32; 2] = [f32::NAN, f32::INFINITY];
-        let info_f = MixInfo {
-            sample_rate: 48_000,
-            channels: 1,
-            block_align: 4,
-            format: SampleFormat::Float32,
-        };
-        decode_packet(weird.as_ptr() as *const u8, 2, &info_f, &mut mono);
-        // Non-finite device values are treated as silence, not passed on.
-        assert_eq!(mono, vec![0.0, 0.0]);
+        decode_packet(pcm16.as_ptr() as *const u8, 1, &info, &mut mono);
+        assert_eq!(mono.len(), 1);
+        assert!(mono[0].abs() < 1e-4);
     }
 }

@@ -491,7 +491,7 @@ private struct NowPlayingVisualizerControls: View {
     private var hintText: String? {
         if localLive || remoteLive { return nil }
         if model.isRemoteOwner {
-            return "Waiting for live visuals from \(model.ownerLabel). Keep Harmonia open on the PC while it plays; the PC analyses its system audio and sends the spectrum here."
+            return "Waiting for live visuals from \(model.ownerLabel). Keep Harmonia open on the PC while it plays; the PC analyses the song audio and sends the spectrum here."
         }
         return "Ambient visual. iOS does not allow apps to capture Spotify audio. Local files use live FFT visuals on this iPhone; when your PC plays and owns playback, its live visuals mirror here."
     }

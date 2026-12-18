@@ -123,8 +123,8 @@ Spotify client secret and vault master key). The Caddy container receives only
   LAN interface.
 - Backend URLs must be HTTPS, or HTTP only on loopback. Redirecting to an
   untrusted scheme is rejected.
-- WASAPI loopback audio is processed in memory only. Nothing is recorded,
-  written to disk, or transmitted.
+- WASAPI process-loopback audio is processed in memory only. Nothing is
+  recorded, written to disk, or transmitted.
 
 ### iPhone
 - Device tokens live in the Keychain
@@ -152,9 +152,10 @@ Spotify client secret and vault master key). The Caddy container receives only
 - **Local Soloist socket.** Soloist's WebSocket has no authentication by
   design. Binding it to loopback limits access to local processes. Do not
   change it to a LAN address.
-- **WASAPI loopback** captures all sound on the default output device into
-  RAM for visualisation, not only Soloist. On shared speakers other apps'
-  audio moves the visuals.
+- **WASAPI process loopback** captures only Soloist's process tree into RAM
+  for visualisation, so other apps' audio does not move the visuals. Process
+  loopback requires Windows 11 (build 20348 or newer); on older builds capture
+  fails and visuals pause rather than falling back to the whole output mix.
 - **Spotify Development Mode** is personal, non-commercial use with Premium
   and up to five allowlisted users. Do not expose a single Spotify app's
   tokens to untrusted users.

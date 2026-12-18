@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Harmonia",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "identifier": "app.harmonia.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -49,7 +49,7 @@
     "publisher": "Harmonia",
     "category": "Music",
     "shortDescription": "Native Spotify Soloist player, audio-reactive visualiser and sync hub",
-    "longDescription": "Harmonia plays music through your own Spotify Soloist daemon, draws real-time visuals from system audio, and syncs queues, settings and remote control with the Harmonia iPhone app through your self-hosted backend.",
+    "longDescription": "Harmonia plays music through your own Spotify Soloist daemon, draws real-time visuals from the song's audio, and syncs queues, settings and remote control with the Harmonia iPhone app through your self-hosted backend.",
     "windows": {
       "nsis": {
         "installMode": "currentUser"

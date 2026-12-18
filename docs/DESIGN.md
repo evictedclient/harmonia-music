@@ -203,8 +203,9 @@ window and the art, title and controls sit over a quiet lower gradient.
   playing), render a slow ambient idle state at reduced amplitude; when
   capture fails, show a labelled static/ambient state.
 - Idle/no data is not "fake spectrum": use a slow, clearly non-audio ambient
-  wave. `reactive` label in stage footer: "Live from system audio" when
-  frames arrive, "Ambient" otherwise.
+  wave. `reactive` label in stage footer: "Live from the song" while
+  Soloist audio above the signal threshold has arrived within the last 1.2 s,
+  "Ambient" otherwise.
 - Mirror toggle reflects spectrum/bloom/ribbon around the vertical centre.
 
 ### Responsive

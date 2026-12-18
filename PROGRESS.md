@@ -2,6 +2,61 @@
 
 Updated: 2026-12-18
 
+## Release v0.2.5
+
+- The Windows visualiser now captures only Soloist's audio. `harmonia-audio`
+  activates WASAPI process loopback (`ActivateAudioInterfaceAsync` with
+  `AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK` and
+  `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`) for the Soloist process
+  Harmonia started instead of the default render device's system mix.
+  `start_process_loopback(process_id, ...)` replaces `start_loopback`.
+- Desktop host records Soloist's PID when it spawns it, restarts capture when
+  Soloist starts again, and stops capture with "Visuals start when Soloist is
+  running." while Soloist is not running. The stage badge reads "Live from the
+  song" while audible frames arrive and returns to "Ambient" after 1.2 s of
+  silence (silence frames still let the bars decay). Process loopback needs
+  Windows 11 / build 20348 or newer; it never falls back to capturing the
+  whole system mix. Audit follow-ups: timed-out process-loopback activation
+  keeps its boxed parameters alive, the capture-failure message names Soloist,
+  and the `VisualizerEngine` live state uses a 1.2 s signal tail.
+- Local checks before the bump: `cargo test -p harmonia-audio` (17 tests,
+  including format, PROPVARIANT layout and PCM16 decode),
+  `cargo check --locked -p harmonia-desktop` and desktop `npm run build`
+  passed.
+- Live Windows 11 (build 26300) capture checks with the process-loopback
+  example against a running Soloist tree (root pid 22824, child 9876, ws port
+  61655): while Soloist was paused, a separate PowerShell process played a
+  440 Hz tone; capturing the tone's own PID gave max_peak 0.2475, while
+  capturing Soloist at the same time gave max_peak 0.0000. With Soloist
+  playing "Under Your Spell", capturing Soloist gave max_peak 0.0126 and
+  energy 0.0160. Starting capture while Soloist was paused and sending play
+  0.5 s later gave max_peak 0.0124 once playback began. All runs produced ~40
+  frames in 1.5 s at 48 kHz; the installed v0.2.4 app was used to start
+  Soloist. A post-audit tone capture still peaked at 0.2475.
+- Working-tree desktop app UI test (Windows 11, live backend and Soloist,
+  debug build from the working tree with WebView2 remote debugging): the
+  Resonance stage started paused (`Ambient`, play button "Play"); pressing
+  Play showed "Live from the song" (`is-live`) and playing bars; Pause
+  returned the badge to `Ambient` after the 1.2 s tail. Settings → Soloist →
+  Stop Soloist changed the panel to `Stopped` (Start button shown), ended the
+  Soloist process tree, and the stage showed badge `Ambient` with the note
+  "Visuals paused" (tooltip "Visuals start when Soloist is running."). Start
+  Soloist returned to `Running` on a new local socket (21579) with a new
+  Soloist tree (root pid 21564, child 29016 under app pid 22268); the paused
+  note cleared, and Play showed "Live from the song" again. Console was clean;
+  the app closed gracefully and stopped Soloist.
+- Version bumped to 0.2.5 across Cargo workspace/lockfile, desktop
+  package/lockfile, `tauri.conf.json`, UI defaults/fixtures, iOS
+  `project.yml` (build 7) and the iOS version fallback. Post-bump checks:
+  `cargo check --locked -p harmonia-desktop -p harmonia-backend`,
+  `cargo test -p harmonia-audio --locked` (17 passed) and desktop
+  `npm run build` passed.
+- Audit follow-ups on v0.2.5: the full-stage overlay paused note carries
+  `app.audio.message` as its tooltip, Soloist PID clearing happens under the
+  Soloist lock with the generation check so an old monitor/stop cannot clear a
+  new Soloist's PID, a long frame gap resets the live signal tail, and
+  USAGE/DESIGN describe the 1.2 s audible-signal rule.
+
 ## Release v0.2.4
 
 - Fixes from real iPhone testing and follow-up hardening:

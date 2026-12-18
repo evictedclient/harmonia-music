@@ -341,4 +341,4 @@ offset from `hello.server_time` and `token.server_time`.
 ## Local desktop bridge
 
 See `docs/DESKTOP_BRIDGE.md`. The Tauri host is the only component that talks
-to Soloist, the backend WS, Windows Credential Manager and WASAPI loopback.
+to Soloist, the backend WS, Windows Credential Manager and WASAPI process loopback.

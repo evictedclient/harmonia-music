@@ -106,7 +106,7 @@ function snapshotShape(s: PlaybackSnapshot | null): string {
 
 export class App {
   bridge!: Bridge;
-  version = "0.2.4";
+  version = "0.2.5";
   auth!: AuthState;
   settings!: HarmoniaSettings;
   soloist!: SoloistStatus;
@@ -1074,7 +1074,7 @@ export class App {
     const live = this.engine.isLive();
     document.querySelectorAll<HTMLElement>("[data-el='source-badge']").forEach((el) => {
       el.classList.toggle("is-live", live);
-      el.innerHTML = `<i></i>${live ? "Live from system audio" : "Ambient"}`;
+      el.innerHTML = `<i></i>${live ? "Live from the song" : "Ambient"}`;
     });
   }
 

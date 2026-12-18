@@ -45,7 +45,7 @@ interface SoloistStatus {
 interface AudioStatus {
   active: boolean;            // capture requested by UI
   capturing: boolean;         // frames are flowing
-  backend: "wasapi_loopback" | "none";
+  backend: "wasapi_loopback" | "none"; // process loopback on Soloist's process tree
   message: string | null;     // capture failure reason if any
 }
 

@@ -182,7 +182,7 @@ export function updateStage(app: App): void {
       app.audio.active && !app.audio.capturing && app.audio.message
         ? `<span class="visual-note" title="${esc(app.audio.message)}">${icon("info", "", 13)} Visuals paused</span>`
         : "";
-    badge.innerHTML = `<span class="source-badge ${live ? "is-live" : ""}" data-el="source-badge"><i></i>${live ? "Live from system audio" : "Ambient"}</span>${note}`;
+    badge.innerHTML = `<span class="source-badge ${live ? "is-live" : ""}" data-el="source-badge"><i></i>${live ? "Live from the song" : "Ambient"}</span>${note}`;
   }
   if (info) {
     if (track) {

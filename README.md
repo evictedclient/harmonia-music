@@ -7,7 +7,8 @@ all Rust.
 
 - **Windows desktop** — Tauri 2 + Rust + lightweight TypeScript UI. Plays
   through the user's own Spotify Soloist daemon, renders real-time visuals from
-  WASAPI loopback audio with a Rust FFT analyser, and syncs through the backend.
+  Soloist's own audio with WASAPI process loopback and a Rust FFT analyser, and
+  syncs through the backend.
 - **iPhone companion** — SwiftUI app with QR login/pairing, real-time remote
   control, Spotify Connect handoff, independent playback through the official
   Spotify app, and an offline local-file player with live FFT visualiser.
@@ -31,12 +32,17 @@ the system design.
 ## Downloads
 
 Latest release: <https://github.com/evictedclient/harmonia-music/releases/latest>
-(`v0.2.4`; the v0.2.3 → v0.2.4 desktop auto-update was verified live on
-Windows). `v0.2.4` keeps every device's sign-in separate (signing out on one
-device never signs out the others), pauses playback everywhere when a device
-signs out, exposes playback to Windows media controls and apps that read
-media sessions via SMTC, makes phone pause/resume immediate and reconnects the
-phone socket when it returns to the foreground. `v0.2.2` stops Soloist before
+(`v0.2.5`). `v0.2.5` makes the Windows visualiser capture only Soloist's audio
+with WASAPI process loopback (Windows 11 / build 20348 or newer), shows `Live
+from the song` while the song is audible, returns to `Ambient` after 1.2 s of
+silence, and shows `Visuals paused` with `Visuals start when Soloist is
+running.` while Soloist is stopped. `v0.2.4` keeps every device's sign-in
+separate (signing out on one device never signs out the others), pauses
+playback everywhere when a device signs out, exposes playback to Windows
+media controls and apps that read media sessions via SMTC, makes phone
+pause/resume immediate and reconnects the phone socket when it returns to the
+foreground (the v0.2.3 → v0.2.4 desktop auto-update was verified live on
+Windows). `v0.2.2` stops Soloist before
 the desktop updater installs, so the updated app starts Soloist cleanly.
 `v0.2.1` fixed desktop sync over HTTPS (WebSocket TLS) and the stale pairing
 panel after a phone is disconnected. `v0.2.0` added the PC-faithful iPhone
@@ -60,7 +66,7 @@ crates/
   harmonia-protocol/   REST, WS, settings and QR-pairing contracts
   harmonia-core/       position interpolation + queue logic (desktop & iOS)
   harmonia-spotify/    2026 Spotify Web API client, OAuth helpers, Soloist WS
-  harmonia-audio/      FFT analyser (all platforms) + WASAPI loopback (Windows)
+  harmonia-audio/      FFT analyser (all platforms) + WASAPI process loopback (Windows)
   harmonia-backend/    Axum API, SQLite, sync hub, OAuth broker
   harmonia-ffi/        C ABI static library for iOS
 apps/
@@ -114,7 +120,9 @@ Spotify redirect URI and getting your own Spotify Soloist build.
 - **iOS cannot stream full Spotify tracks in a third-party app.** Mobile
   playback uses the official Spotify app via Connect, controlled by Harmonia.
   Harmonia's built-in local-file player plays audio you own.
-- **Audio-reactive visuals** use system-output loopback on Windows. The
+- **Audio-reactive visuals** capture only Soloist's process tree on Windows
+  with WASAPI process loopback (Windows 11 / build 20348 or newer), so other
+  apps on the PC do not move them. The
   iPhone mirrors the PC's live visualizer when the PC owns playback (compact
   spectrum frames over the sync WebSocket, no audio) and runs live FFT for
   local files; Spotify playback owned by the iPhone itself stays ambient

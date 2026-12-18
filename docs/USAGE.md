@@ -72,8 +72,10 @@ Shortcuts are ignored while you type in a field.
 
 ## The Resonance stage and visualiser
 
-Harmonia analyses real audio from the default Windows output device using
-WASAPI loopback and a 2048-point FFT in Rust. Frames arrive about 30 times a
+Harmonia analyses only the audio from Soloist's process tree (the process
+Harmonia started and its children) using Windows process loopback (WASAPI)
+and a 2048-point FFT in Rust. Other apps on the PC do not change the visuals.
+This needs Windows 11 (build 20348 or newer). Frames arrive about 30 times a
 second; the canvas interpolates to display refresh. Nothing is recorded.
 
 Five modes:
@@ -89,10 +91,11 @@ Five palettes: Lantern (gold/coral), Tidal (mint/blue), Orchid
 **Sensitivity** (0.5–2.0), **Smoothing** (0–0.95) and **Mirror**. Settings are
 saved locally and synced to your other signed-in devices.
 
-The source badge reads **Live from system audio** while loopback frames are
-arriving. When capture is unavailable, visuals pause with a plain reason and
-playback continues normally. When nothing is playing, a quiet ambient state
-runs; it is not presented as live data.
+The source badge reads **Live from the song** while audible Soloist audio has
+arrived within the last 1.2 s, and returns to **Ambient** during silence. When
+Soloist is not running or capture is unavailable, visuals pause
+with a plain reason and playback continues normally. When nothing is playing,
+a quiet ambient state runs; it is not presented as live data.
 
 **iPhone mirrors the PC stage.** While the PC owns a playing track, open Now
 Playing on the iPhone and the desktop sends the same 64-band/128-waveform
@@ -229,6 +232,8 @@ the new IPA over the existing app with SideStore, AltStore or Sideloadly
   non-owned playlist contents; Harmonia adapts instead of failing.
 - Soloist only adds tracks to the queue, skips, and plays a chosen URI. It has
   no "remove from queue" or "jump to queue item".
-- Windows visuals follow the default output mix, not only Soloist.
+- Windows visuals need Windows 11 (build 20348 or newer) and capture only
+  Soloist's process tree (WASAPI process loopback). They pause with a reason
+  when Soloist is not running; they never fall back to the whole system mix.
 - Soloist builds expire after 90 days.
 - Free-Apple-ID sideloads expire after 7 days (refresh to renew).

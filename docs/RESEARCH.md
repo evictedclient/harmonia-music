@@ -69,8 +69,9 @@ Harmonia takes the same core idea (native Rust, Soloist as the playback engine,
 lightweight UI, audio-reactive visuals) and adds cross-device sync, QR
 pairing, iOS remote/handoff/local playback, and its own visual identity. We do
 not copy Spotifast code or assets. In Harmonia, Windows visualisation uses
-WASAPI loopback on the default render device; it captures the system mix, so
-other sounds also move the visuals. No audio is saved or sent anywhere.
+WASAPI process loopback on Soloist's process tree, so it captures only the
+song's audio and other sounds do not move the visuals. No audio is saved or
+sent anywhere.
 
 ## 3. Spotify Web API in 2026
 
@@ -144,8 +145,8 @@ Findings:
 - **iOS visualiser limitation:** iOS cannot capture another app's audio.
   Visuals for Spotify playback use the real playback position to drive a
   restrained ambient mode; they are not driven by Spotify PCM. Real
-  audio-reactive visuals run for local files on iOS and for system audio on
-  Windows (WASAPI loopback). This is stated in the UI and docs.
+  audio-reactive visuals run for local files on iOS and for Soloist's audio on
+  Windows (WASAPI process loopback). This is stated in the UI and docs.
 
 ## 5. Sideloading without a Mac or paid account
 

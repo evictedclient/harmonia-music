@@ -105,6 +105,7 @@ export class VisualizerEngine {
   private config: VisualizerSettings = { ...DEFAULT_CONFIG };
   private frame: SpectrumFrame | null = null;
   private frameAt = 0;
+  private lastSignalAt = -Infinity;
   private live = false;
   private raf = 0;
   private last = 0;
@@ -144,7 +145,11 @@ export class VisualizerEngine {
     this.frameAt = performance.now();
     if (frame.beat) this.beatPulse = 1;
     this.energy += (frame.energy - this.energy) * 0.25;
-    this.setLive(true);
+    // Silence frames keep the decay moving, but they are not live audio: after
+    // a short tail with no signal, return to the ambient state.
+    const audible = frame.peak > 0.0005 || frame.energy > 0.0005 || frame.rms > 0.0005;
+    if (audible) this.lastSignalAt = this.frameAt;
+    this.setLive(this.frameAt - this.lastSignalAt < 1200);
   }
 
   isLive(): boolean {
@@ -222,6 +227,7 @@ export class VisualizerEngine {
 
   private drawAll(dt: number, now: number): void {
     if (this.frame && now - this.frameAt > 900) {
+      this.lastSignalAt = -Infinity;
       this.setLive(false);
     }
     const live = this.live && this.frame !== null;

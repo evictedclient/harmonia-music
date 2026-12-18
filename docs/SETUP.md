@@ -247,8 +247,9 @@ cargo test -p harmonia-protocol -p harmonia-core -p harmonia-audio -p harmonia-f
 cd apps\desktop; npm run build; cd ..\..
 cargo check -p harmonia-desktop
 
-# Real loopback capture smoke test (~1.5 s, needs an output device)
-cargo run -p harmonia-audio --example loopback_smoke
+# Real process-loopback smoke test (~1.5 s, needs an audio output device)
+# Pass the PID of the process tree to capture (for example Soloist).
+cargo run -p harmonia-audio --example loopback_smoke -- <pid>
 ```
 
 GitHub Actions runs the Rust tests on Linux and Windows, checks the desktop

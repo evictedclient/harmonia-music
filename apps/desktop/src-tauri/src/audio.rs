@@ -1,9 +1,12 @@
-//! Visualiser capture controller. WASAPI loopback runs on its own thread in
-//! `harmonia-audio`; frames are emitted to the UI and, when an iPhone is
+//! Visualiser capture controller. WASAPI process loopback runs on its own
+//! thread in `harmonia-audio`, limited to Soloist's process tree so only the
+//! song is captured. Frames are emitted to the UI and, when an iPhone is
 //! watching, relayed to the backend WebSocket while capture is requested.
 
 use crate::state::{AudioStatus, HostState};
-use harmonia_audio::{start_loopback, AnalyzerConfig, AudioError, SpectrumFrame};
+use harmonia_audio::{
+    start_process_loopback, AnalyzerConfig, AudioError, LoopbackHandle, SpectrumFrame,
+};
 use harmonia_protocol::{
     ClientMessage, VisualizerFrame, VISUALIZER_BAND_COUNT, VISUALIZER_WAVE_COUNT,
 };
@@ -20,7 +23,7 @@ fn user_message(err: &AudioError) -> String {
         }
         AudioError::InvalidConfig(detail) => format!("Visualiser configuration error: {detail}"),
         AudioError::DeviceError(_) => {
-            "Audio capture is not available on this output. Playback is unaffected.".into()
+            "Visuals cannot capture Soloist audio. Playback is unaffected.".into()
         }
         AudioError::ThreadStart(_) | AudioError::ThreadStopped => {
             "Visuals are paused because audio capture stopped. Playback is unaffected.".into()
@@ -79,18 +82,26 @@ fn wire_frame(frame: &SpectrumFrame) -> VisualizerFrame {
     }
 }
 
+/// Detach the current capture thread without emitting a status change. The
+/// caller must drop the returned handle outside the audio lock.
+fn take_handle(state: &HostState) -> Option<LoopbackHandle> {
+    let mut audio = state.audio.lock().expect("audio lock poisoned");
+    audio.generation = audio.generation.wrapping_add(1);
+    audio.target_pid = None;
+    audio.handle.take()
+}
+
 fn stop_capture(state: &HostState, app: &AppHandle) -> AudioStatus {
-    let (handle, status) = {
+    let handle = take_handle(state);
+    let status = {
         let mut audio = state.audio.lock().expect("audio lock poisoned");
-        audio.generation = audio.generation.wrapping_add(1);
-        let handle = audio.handle.take();
         audio.status = AudioStatus {
             active: false,
             capturing: false,
             backend: "none".into(),
             message: None,
         };
-        (handle, audio.status.clone())
+        audio.status.clone()
     };
     // Drop/join outside the lock: the capture callback briefly locks the
     // same mutex to check its generation.
@@ -108,18 +119,32 @@ fn apply_requested(state: &Arc<HostState>, app: &AppHandle) -> AudioStatus {
         return stop_capture(state, app);
     }
 
-    let already_running = {
+    let target_pid = state.soloist_pid();
+    {
         let audio = state.audio.lock().expect("audio lock poisoned");
-        audio.handle.is_some()
-    };
-    if already_running {
-        return state
-            .audio
-            .lock()
-            .expect("audio lock poisoned")
-            .status
-            .clone();
+        if audio.handle.is_some() && audio.target_pid == target_pid {
+            return audio.status.clone();
+        }
     }
+
+    // Drop any capture attached to a previous Soloist process.
+    let old_handle = take_handle(state);
+    drop(old_handle);
+
+    let Some(process_id) = target_pid else {
+        let status = {
+            let mut audio = state.audio.lock().expect("audio lock poisoned");
+            audio.status = AudioStatus {
+                active: true,
+                capturing: false,
+                backend: "none".into(),
+                message: Some("Visuals start when Soloist is running.".into()),
+            };
+            audio.status.clone()
+        };
+        state.emit(app, "audio://status", status.clone());
+        return status;
+    };
 
     let generation = {
         let mut audio = state.audio.lock().expect("audio lock poisoned");
@@ -135,27 +160,31 @@ fn apply_requested(state: &Arc<HostState>, app: &AppHandle) -> AudioStatus {
 
     let weak = Arc::downgrade(state);
     let callback_app = app.clone();
-    let result = start_loopback(AnalyzerConfig::default(), move |frame: SpectrumFrame| {
-        let Some(state) = weak.upgrade() else {
-            return;
-        };
-        let (still_current, relay) = {
-            let audio = state.audio.lock().expect("audio lock poisoned");
-            (audio.generation == generation, audio.remote_requested)
-        };
-        if !still_current {
-            return;
-        }
-        let wire = if relay {
-            Some(wire_frame(&frame))
-        } else {
-            None
-        };
-        state.emit(&callback_app, "visualizer://frame", frame);
-        if let Some(frame) = wire {
-            state.send_ws(ClientMessage::VisualizerFrame { frame });
-        }
-    });
+    let result = start_process_loopback(
+        process_id,
+        AnalyzerConfig::default(),
+        move |frame: SpectrumFrame| {
+            let Some(state) = weak.upgrade() else {
+                return;
+            };
+            let (still_current, relay) = {
+                let audio = state.audio.lock().expect("audio lock poisoned");
+                (audio.generation == generation, audio.remote_requested)
+            };
+            if !still_current {
+                return;
+            }
+            let wire = if relay {
+                Some(wire_frame(&frame))
+            } else {
+                None
+            };
+            state.emit(&callback_app, "visualizer://frame", frame);
+            if let Some(frame) = wire {
+                state.send_ws(ClientMessage::VisualizerFrame { frame });
+            }
+        },
+    );
 
     let status = match result {
         Ok(handle) => {
@@ -163,6 +192,7 @@ fn apply_requested(state: &Arc<HostState>, app: &AppHandle) -> AudioStatus {
                 let mut audio = state.audio.lock().expect("audio lock poisoned");
                 if audio.generation == generation {
                     audio.handle = Some(handle);
+                    audio.target_pid = Some(process_id);
                     audio.status = AudioStatus {
                         active: true,
                         capturing: true,
@@ -190,7 +220,11 @@ fn apply_requested(state: &Arc<HostState>, app: &AppHandle) -> AudioStatus {
                 .clone()
         }
         Err(err) => {
-            tracing::warn!(error = %err, "visualiser capture could not start");
+            tracing::warn!(
+                error = %err,
+                process_id,
+                "Soloist visualiser capture could not start"
+            );
             let message = user_message(&err);
             let mut audio = state.audio.lock().expect("audio lock poisoned");
             audio.status = AudioStatus {
@@ -267,6 +301,25 @@ pub fn reconcile_remote_capture(state: &Arc<HostState>, app: &AppHandle) -> Audi
     }
 }
 
+/// Re-check capture after Soloist starts or stops so capture always follows
+/// the current Soloist process (and only that process's audio).
+pub fn soloist_target_changed(state: &Arc<HostState>, app: &AppHandle) -> AudioStatus {
+    let desired = {
+        let audio = state.audio.lock().expect("audio lock poisoned");
+        audio.local_requested || audio.remote_requested
+    };
+    if desired {
+        apply_requested(state, app)
+    } else {
+        state
+            .audio
+            .lock()
+            .expect("audio lock poisoned")
+            .status
+            .clone()
+    }
+}
+
 /// Reset both requesters and stop capture. Used on sign-out or session
 /// revocation, where an `Arc<HostState>` is not available at every call site.
 pub fn clear_requests(state: &HostState, app: &AppHandle) -> AudioStatus {
@@ -287,6 +340,7 @@ pub fn shutdown(state: &Arc<HostState>) {
         audio.local_requested = false;
         audio.remote_requested = false;
         audio.remote_wanted = false;
+        audio.target_pid = None;
         audio.handle.take()
     };
     drop(handle);

@@ -96,9 +96,9 @@ function sourceBadgesHtml(app: App): string {
   const live = app.engine.isLive();
   const note =
     app.audio.active && !app.audio.capturing && app.audio.message
-      ? `<span class="visual-note">${icon("info", "", 13)} Visuals paused</span>`
+      ? `<span class="visual-note" title="${esc(app.audio.message)}">${icon("info", "", 13)} Visuals paused</span>`
       : "";
-  return `<span class="source-badge ${live ? "is-live" : ""}" data-el="source-badge"><i></i>${live ? "Live from system audio" : "Ambient"}</span>${note}`;
+  return `<span class="source-badge ${live ? "is-live" : ""}" data-el="source-badge"><i></i>${live ? "Live from the song" : "Ambient"}</span>${note}`;
 }
 
 function transportHtml(app: App, big = false): string {
@@ -303,7 +303,7 @@ function settingsVisualizer(app: App): string {
     <label class="slider-field"><span><strong>Sensitivity</strong><small>How strongly bands push the picture.</small></span><div class="slider-field-row"><input class="range" data-slider="sensitivity" type="range" min="0.5" max="2" step="0.05" value="${v.sensitivity}" style="--fill:${(((v.sensitivity - 0.5) / 1.5) * 100).toFixed(1)}%" aria-label="Sensitivity" /><output data-el="sensitivity-out">${v.sensitivity.toFixed(2)}×</output></div></label>
     <label class="slider-field"><span><strong>Smoothing</strong><small>Higher values move more slowly and calmly.</small></span><div class="slider-field-row"><input class="range" data-slider="smoothing" type="range" min="0" max="0.95" step="0.01" value="${v.smoothing}" style="--fill:${((v.smoothing / 0.95) * 100).toFixed(1)}%" aria-label="Smoothing" /><output data-el="smoothing-out">${v.smoothing.toFixed(2)}</output></div></label>
     ${toggleRow("set-mirror", "Mirror the field", "Reflect bars and ridges around the centre so the stage feels symmetrical.", v.mirror, "mirror")}
-    <div class="panel-note">${icon("info", "", 15)} On Windows, visuals read the default audio output with WASAPI loopback. Harmonia does not record or save audio.</div>`;
+    <div class="panel-note">${icon("info", "", 15)} On Windows, visuals capture only Soloist's audio with WASAPI process loopback, so other apps do not change them. Harmonia does not record or save audio.</div>`;
 }
 
 function settingsAppearance(app: App): string {

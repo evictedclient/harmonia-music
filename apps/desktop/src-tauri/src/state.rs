@@ -10,6 +10,7 @@ use harmonia_protocol::{
 use harmonia_spotify::soloist::{SoloistHandle, SoloistStateMapper};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
@@ -160,6 +161,8 @@ pub struct SoloistRuntime {
 pub struct AudioRuntime {
     pub generation: u64,
     pub handle: Option<LoopbackHandle>,
+    /// Soloist process the running capture is attached to.
+    pub target_pid: Option<u32>,
     pub status: AudioStatus,
     /// The local UI has a visible visualiser canvas.
     pub local_requested: bool,
@@ -181,6 +184,8 @@ pub struct HostState {
     pub playback: Mutex<Option<PlaybackSnapshot>>,
     pub devices: Mutex<Vec<DeviceSummary>>,
     pub soloist: tokio::sync::Mutex<SoloistRuntime>,
+    /// PID of the Soloist process Harmonia started (0 when not running).
+    pub soloist_pid: AtomicU32,
     pub audio: Mutex<AudioRuntime>,
 }
 
@@ -257,9 +262,11 @@ impl HostState {
                 status: soloist_status,
                 last_history_uri: None,
             }),
+            soloist_pid: AtomicU32::new(0),
             audio: Mutex::new(AudioRuntime {
                 generation: 0,
                 handle: None,
+                target_pid: None,
                 status: AudioStatus::default(),
                 local_requested: false,
                 remote_requested: false,
@@ -307,6 +314,18 @@ impl HostState {
             .expect("playback lock poisoned")
             .as_ref()
             .is_some_and(|snapshot| snapshot.owner_device_id == local_id)
+    }
+
+    /// Process id of the Soloist process Harmonia started, if it is running.
+    pub fn soloist_pid(&self) -> Option<u32> {
+        match self.soloist_pid.load(Ordering::SeqCst) {
+            0 => None,
+            pid => Some(pid),
+        }
+    }
+
+    pub fn set_soloist_pid(&self, pid: Option<u32>) {
+        self.soloist_pid.store(pid.unwrap_or(0), Ordering::SeqCst);
     }
 
     pub fn local_device_name(&self) -> String {

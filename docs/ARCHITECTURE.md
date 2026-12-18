@@ -30,13 +30,13 @@
                 │  └───────┬────────────┘  │      │  Connect control via   │
                 │  Rust host: Soloist WS,  │      │  backend /me/player/*  │
                 │  backend WS, Spotify API,│      └──────────┬─────────────┘
-                │  WASAPI loopback, FFT    │                 │
+                │  WASAPI process loopback, FFT │                 │
                 │  ┌────────────────────┐  │                 │
                 │  │ Spotify Soloist.exe│  │                 │
                 │  │  (user supplied)   │  │                 │
                 │  └─────────┬──────────┘  │                 │
                 └────────────┼─────────────┘                 │
-                             │ WASAPI loopback                 │ optional:
+                             │ WASAPI process loopback         │ optional:
                              ▼                                 ▼ official app
                         Speakers                     Spotify Connect device
 ```
@@ -48,7 +48,7 @@
 | `crates/harmonia-protocol` | Rust | REST/WS/settings/QR contracts only. No runtime dependencies. |
 | `crates/harmonia-core` | Rust | Pure playback logic: position interpolation, local queue with shuffle/repeat. Linked by desktop and iOS FFI. |
 | `crates/harmonia-spotify` | Rust | Typed Spotify Web API client (2026 surface), OAuth PKCE helpers, Soloist WebSocket client and event/command types. |
-| `crates/harmonia-audio` | Rust | FFT spectrum/waveform/beat analyser (`rustfft`) and Windows WASAPI loopback capture. Pure DSP builds on every platform. |
+| `crates/harmonia-audio` | Rust | FFT spectrum/waveform/beat analyser (`rustfft`) and Windows WASAPI process loopback capture. Pure DSP builds on every platform. |
 | `crates/harmonia-backend` | Rust | Axum API, SQLite storage, pairing, OAuth broker, encrypted Spotify token vault, WebSocket hub. |
 | `crates/harmonia-ffi` | Rust | C ABI static library for iOS: pairing URI parsing, position maths, queue, FFT analyser. |
 | `apps/desktop/src-tauri` | Rust | Tauri 2 host: Soloist process manager, backend sync client, catalog proxy, visualiser emitter, keyring storage, audio capture control. |
@@ -90,8 +90,12 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
    as a WS `remote_command` and the UI updates after the new snapshot arrives.
 
 ### Windows visualisation
-- Audio capture thread uses WASAPI loopback on the default render device.
-  It receives the system mix (including Soloist) as float samples.
+- Audio capture thread uses WASAPI process loopback on Soloist's process tree
+  (the `soloist.exe` Harmonia started and its children). It receives only that
+  process's render audio, so other apps on the PC never affect the visuals.
+  This needs Windows 11 / build 20348 or newer. When Soloist is not running,
+  capture stops and the UI says visuals start when Soloist is running; there
+  is no system-mix fallback.
 - Samples feed a 2048-point Hann-windowed FFT. `harmonia-audio` outputs 64
   log-spaced bands, a 128-point waveform, RMS, peak, beat flag and energy.
 - Frames are throttled to ~30 fps and emitted over Tauri events while the local
@@ -243,7 +247,7 @@ the only persistent volume (`/data/harmonia.db`); backups are a file copy.
 
 ## Performance decisions
 
-- Rust on every hot path: Soloist WS, sync WS, JSON, SQLite, FFT, WASAPI loopback.
+- Rust on every hot path: Soloist WS, sync WS, JSON, SQLite, FFT, WASAPI process loopback.
 - Small UI runtime: vanilla TypeScript + Vite; no React/Vue runtime; fonts
   and icons shipped locally; no external requests from the UI.
 - Analysis runs in a dedicated worker thread; FFT is 2048 points at 64 bands,
@@ -265,7 +269,9 @@ the only persistent volume (`/data/harmonia.db`); backups are a file copy.
    Spotify playback owned by the iPhone itself stays an ambient visual.
 3. Soloist has no queue removal or arbitrary queue jump; Harmonia offers add
    to queue, skip and play-uri (track selection).
-4. Windows visualisation captures the default output mix, not only Soloist.
+4. Windows visualisation uses WASAPI process loopback and needs Windows 11
+   (build 20348 or newer). On older builds capture fails and visuals pause; it
+   never widens to the whole system mix. It captures only Soloist's audio.
 5. Soloist builds expire after 90 days; the desktop shows a clear renewal
    message and exit code `10` handling.
 6. Development Mode Spotify apps are for personal use with an allowlist of

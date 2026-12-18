@@ -267,6 +267,7 @@ pub async fn start(state: &Arc<HostState>, app: &AppHandle) -> Result<SoloistSta
             return Ok(status);
         }
     };
+    let child_pid = child.id();
     {
         let mut soloist = state.soloist.lock().await;
         if soloist.generation != generation {
@@ -274,6 +275,10 @@ pub async fn start(state: &Arc<HostState>, app: &AppHandle) -> Result<SoloistSta
             return Ok(status_snapshot_current(state).await);
         }
         soloist.child = Some(child);
+    }
+    if let Some(pid) = child_pid {
+        state.set_soloist_pid(Some(pid));
+        crate::audio::soloist_target_changed(state, app);
     }
     // Monitor process exit without holding the lock during waits.
     {
@@ -363,7 +368,7 @@ async fn status_snapshot_current(state: &Arc<HostState>) -> SoloistStatus {
 async fn monitor_child(state: Arc<HostState>, app: AppHandle, generation: u64) {
     loop {
         tokio::time::sleep(Duration::from_millis(150)).await;
-        let (exit, status) = {
+        let (exit, status, cleared_pid) = {
             let mut soloist = state.soloist.lock().await;
             if soloist.generation != generation {
                 return;
@@ -395,12 +400,19 @@ async fn monitor_child(state: Arc<HostState>, app: AppHandle, generation: u64) {
                 }
                 soloist.status.ws_port = None;
                 let status = soloist.status.clone();
-                (true, Some(status))
+                let cleared_pid = state.soloist_pid().is_some();
+                if cleared_pid {
+                    state.set_soloist_pid(None);
+                }
+                (true, Some(status), cleared_pid)
             } else {
-                (false, None)
+                (false, None, false)
             }
         };
         if exit {
+            if cleared_pid {
+                crate::audio::soloist_target_changed(&state, &app);
+            }
             if let Some(status) = status {
                 emit_status(&app, &state, &status);
                 if status.state == SoloistState::Expired {
@@ -419,7 +431,7 @@ async fn monitor_child(state: Arc<HostState>, app: AppHandle, generation: u64) {
 }
 
 async fn stop_internal(state: &Arc<HostState>, app: &AppHandle) {
-    let (child, was_running) = {
+    let (child, was_running, cleared_pid) = {
         let mut soloist = state.soloist.lock().await;
         soloist.generation = soloist.generation.wrapping_add(1);
         let child = soloist.child.take();
@@ -428,8 +440,15 @@ async fn stop_internal(state: &Arc<HostState>, app: &AppHandle) {
             SoloistState::Running | SoloistState::Starting
         );
         soloist.handle = None;
-        (child, was_running)
+        let cleared_pid = state.soloist_pid().is_some();
+        if cleared_pid {
+            state.set_soloist_pid(None);
+        }
+        (child, was_running, cleared_pid)
     };
+    if cleared_pid {
+        crate::audio::soloist_target_changed(state, app);
+    }
     if let Some(mut child) = child {
         let _ = child.kill().await;
         let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
