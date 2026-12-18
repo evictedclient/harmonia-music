@@ -1,6 +1,17 @@
 # Harmonia — progress
 
-Updated: 2026-12-17
+Updated: 2026-12-18
+
+## Release v0.2.3
+
+- Patch release with the same app code as v0.2.2 (version bump only),
+  published to live-test the desktop updater fix on the installed v0.2.2 build.
+  The earlier v0.2.0 -> v0.2.1 and v0.2.1 -> v0.2.2 updates were run by app
+  versions that did not contain the stop-Soloist fix and both orphaned Soloist;
+  v0.2.2 contains the fix, so updating v0.2.2 -> v0.2.3 exercises it.
+- Version bumped to 0.2.3 across Cargo workspace/lockfile, desktop
+  package/lockfile, `tauri.conf.json`, UI defaults/fixtures and iOS
+  `project.yml` (build 5).
 
 ## Release v0.2.2
 
