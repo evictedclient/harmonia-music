@@ -78,13 +78,19 @@ refreshes (single-flight) and save the new pair atomically.
 
 ## Authenticated endpoints
 
-All require `Authorization: Bearer <access_token>` unless noted.
+All require `Authorization: Bearer <access_token>` unless noted. Devices sign
+in independently and cannot revoke each other: `DELETE /v1/devices/{id}` only
+accepts the caller's own device id (sign out on the other device instead).
+Signing out pauses shared playback: the backend sends a `pause` command to
+another online playback owner, persists and broadcasts a paused snapshot (or
+an idle snapshot when the leaving device owned playback), and makes a
+best-effort Spotify pause request.
 
 | Method | Path | Body / query | Response |
 | --- | --- | --- | --- |
 | GET | `/v1/me` | — | `MeResponse {account,spotify,devices,current_device_id,server_time}` |
-| POST | `/v1/logout` | — | `204` (revokes current device; closes its WS) |
-| DELETE | `/v1/devices/{id}` | — | `204` (revokes device in same account; broadcasts `devices_changed`) |
+| POST | `/v1/logout` | — | `204` (revokes the calling device, closes its WS, pauses playback and broadcasts the paused/idle snapshot; requests an online playback owner to pause) |
+| DELETE | `/v1/devices/{id}` | — | `204` only when `{id}` is the calling device (same effect as logout and broadcasts `devices_changed`); any other device returns `403 forbidden` |
 | POST | `/v1/pairing/sessions` | optional `{device_name}` | `201 PairingSession {id,payload,qr_svg,expires_at,expires_in_secs}` |
 | POST | `/v1/pairing/sessions/{id}/cancel` | — | `204` (idempotent while unclaimed) |
 | GET | `/v1/catalog/home` | — | `HomeFeed` |

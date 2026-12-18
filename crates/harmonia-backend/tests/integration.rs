@@ -1532,7 +1532,9 @@ async fn websocket_auth_and_sync_flow() {
             ..
         } => {
             assert_eq!(playback_revision, 1);
-            assert_eq!(playback.unwrap().owner_device_id, desktop.device.id);
+            let stored = playback.unwrap();
+            assert_eq!(stored.owner_device_id, desktop.device.id);
+            assert_eq!(stored.revision, 1, "stored snapshot must carry its revision");
             assert_eq!(
                 settings.visualizer.mode,
                 harmonia_protocol::VisualizerMode::Bloom
@@ -1942,12 +1944,12 @@ async fn websocket_visualizer_frame_cap_and_revoked_watcher_cleanup() {
         _ => unreachable!(),
     }
 
-    // Revoking the watching phone clears its watcher and informs the desktop.
+    // Signing out the watching phone clears its watcher and informs the desktop.
     let revoked = call(
         &app,
-        Method::DELETE,
-        &format!("/v1/devices/{}", phone.device.id),
-        Some(&desktop.access_token),
+        Method::POST,
+        "/v1/logout",
+        Some(&phone.access_token),
         None,
     )
     .await;
@@ -1983,9 +1985,184 @@ async fn wait_for_socket_close(ws: &mut ClientWs) -> bool {
 }
 
 #[tokio::test]
-async fn websocket_closes_when_device_is_revoked_or_access_token_expires() {
+async fn devices_stay_independent_and_sign_out_pauses_playback() {
     let app = setup().await;
     let desktop = mobile_login(&app, "Studio PC").await;
+    let phone = mobile_login(&app, "iPhone").await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_router = app.router.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            server_router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    let mut ws_desktop = connect_ws(addr, &desktop.access_token).await;
+    recv_until(&mut ws_desktop, "desktop hello", |m| {
+        matches!(m, ServerMessage::Hello { .. })
+    })
+    .await;
+    recv_until(&mut ws_desktop, "desktop sync", |m| {
+        matches!(m, ServerMessage::SyncState { .. })
+    })
+    .await;
+    let mut ws_phone = connect_ws(addr, &phone.access_token).await;
+    recv_until(&mut ws_phone, "phone hello", |m| {
+        matches!(m, ServerMessage::Hello { .. })
+    })
+    .await;
+    recv_until(&mut ws_phone, "phone sync", |m| {
+        matches!(m, ServerMessage::SyncState { .. })
+    })
+    .await;
+
+    // Devices cannot sign each other out.
+    let cross_phone = call(
+        &app,
+        Method::DELETE,
+        &format!("/v1/devices/{}", desktop.device.id),
+        Some(&phone.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(cross_phone.status, StatusCode::FORBIDDEN, "{}", cross_phone.text);
+    let cross_desktop = call(
+        &app,
+        Method::DELETE,
+        &format!("/v1/devices/{}", phone.device.id),
+        Some(&desktop.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(cross_desktop.status, StatusCode::FORBIDDEN, "{}", cross_desktop.text);
+
+    // Desktop owns playing playback.
+    send_client(
+        &mut ws_desktop,
+        &ClientMessage::PlaybackState {
+            snapshot: sample_snapshot(),
+        },
+    )
+    .await;
+    let playing = recv_until(&mut ws_phone, "playing snapshot", |m| {
+        matches!(m, ServerMessage::PlaybackSnapshot { .. })
+    })
+    .await;
+    match playing {
+        ServerMessage::PlaybackSnapshot { snapshot } => {
+            assert_eq!(snapshot.status, PlaybackStatus::Playing);
+            assert_eq!(snapshot.revision, 1);
+        }
+        _ => unreachable!(),
+    }
+
+    // Phone signs out: desktop is asked to pause and gets a paused snapshot.
+    let logout = call(
+        &app,
+        Method::POST,
+        "/v1/logout",
+        Some(&phone.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(logout.status, StatusCode::NO_CONTENT, "{}", logout.text);
+    match recv_until(&mut ws_desktop, "pause command", |m| {
+        matches!(m, ServerMessage::PlaybackCommand { .. })
+    })
+    .await
+    {
+        ServerMessage::PlaybackCommand { command, .. } => {
+            assert_eq!(command, PlayerCommand::Pause)
+        }
+        _ => unreachable!(),
+    }
+    match recv_until(&mut ws_desktop, "paused snapshot", |m| {
+        matches!(m, ServerMessage::PlaybackSnapshot { .. })
+    })
+    .await
+    {
+        ServerMessage::PlaybackSnapshot { snapshot } => {
+            assert_eq!(snapshot.status, PlaybackStatus::Paused);
+            assert_eq!(snapshot.owner_device_id, desktop.device.id);
+            assert_eq!(snapshot.position.speed, 0.0);
+            assert_eq!(snapshot.revision, 2);
+        }
+        _ => unreachable!(),
+    }
+    // The desktop is still signed in and connected.
+    send_client(&mut ws_desktop, &ClientMessage::Ping { nonce: 91 }).await;
+    recv_until(&mut ws_desktop, "desktop pong", |m| {
+        matches!(m, ServerMessage::Pong { nonce: 91 })
+    })
+    .await;
+
+    // A second device sees the stored revision in sync_state after reconnect.
+    let tablet = mobile_login(&app, "iPad").await;
+    let mut ws_tablet = connect_ws(addr, &tablet.access_token).await;
+    recv_until(&mut ws_tablet, "tablet hello", |m| {
+        matches!(m, ServerMessage::Hello { .. })
+    })
+    .await;
+    match recv_until(&mut ws_tablet, "tablet sync", |m| {
+        matches!(m, ServerMessage::SyncState { .. })
+    })
+    .await
+    {
+        ServerMessage::SyncState {
+            playback,
+            playback_revision,
+            ..
+        } => {
+            assert_eq!(playback_revision, 2);
+            let stored = playback.unwrap();
+            assert_eq!(stored.status, PlaybackStatus::Paused);
+            assert_eq!(stored.revision, 2);
+        }
+        _ => unreachable!(),
+    }
+
+    // When the playback owner signs out, shared playback is cleared to idle
+    // for the remaining devices.
+    let logout_desktop = call(
+        &app,
+        Method::POST,
+        "/v1/logout",
+        Some(&desktop.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(
+        logout_desktop.status,
+        StatusCode::NO_CONTENT,
+        "{}",
+        logout_desktop.text
+    );
+    match recv_until(&mut ws_tablet, "idle snapshot", |m| {
+        matches!(m, ServerMessage::PlaybackSnapshot { .. })
+    })
+    .await
+    {
+        ServerMessage::PlaybackSnapshot { snapshot } => {
+            assert_eq!(snapshot.status, PlaybackStatus::Idle);
+            assert!(snapshot.track.is_none());
+            assert!(snapshot.owner_device_id.is_empty());
+            assert_eq!(snapshot.revision, 3);
+        }
+        _ => unreachable!(),
+    }
+    assert!(wait_for_socket_close(&mut ws_desktop).await);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn websocket_closes_when_device_is_revoked_or_access_token_expires() {
+    let app = setup().await;
+    let _desktop = mobile_login(&app, "Studio PC").await;
     let phone = mobile_login(&app, "iPhone").await;
     let expiring = mobile_login(&app, "Old iPhone").await;
 
@@ -2020,12 +2197,12 @@ async fn websocket_closes_when_device_is_revoked_or_access_token_expires() {
     })
     .await;
 
-    // Revoking the phone from the desktop must close its live socket.
+    // Signing out the phone must close its live socket.
     let revoked = call(
         &app,
-        Method::DELETE,
-        &format!("/v1/devices/{}", phone.device.id),
-        Some(&desktop.access_token),
+        Method::POST,
+        "/v1/logout",
+        Some(&phone.access_token),
         None,
     )
     .await;

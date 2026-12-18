@@ -204,10 +204,6 @@ struct DevicesView: View {
     @State private var busyUnlinkId: String? = nil
     @State private var confirmDevice: DeviceSummary? = nil
 
-    private var confirmDisconnectTitle: String {
-        confirmDevice?.id == model.myDeviceId ? "Sign out this iPhone?" : "Disconnect this device?"
-    }
-
     private var confirmDisconnectBinding: Binding<Bool> {
         Binding(
             get: { confirmDevice != nil },
@@ -241,28 +237,17 @@ struct DevicesView: View {
             .toolbar(.hidden, for: .navigationBar)
         }
         .confirmationDialog(
-            confirmDisconnectTitle,
+            "Sign out this iPhone?",
             isPresented: confirmDisconnectBinding,
             titleVisibility: .visible
         ) {
             if let device = confirmDevice {
-                if device.id == model.myDeviceId {
-                    Button("Sign out", role: .destructive) {
-                        confirmDevice = nil
-                        busyUnlinkId = device.id
-                        Task {
-                            await model.signOut()
-                            busyUnlinkId = nil
-                        }
-                    }
-                } else {
-                    Button("Disconnect", role: .destructive) {
-                        confirmDevice = nil
-                        Task {
-                            busyUnlinkId = device.id
-                            await model.unlinkDevice(device)
-                            busyUnlinkId = nil
-                        }
+                Button("Sign out", role: .destructive) {
+                    confirmDevice = nil
+                    busyUnlinkId = device.id
+                    Task {
+                        await model.signOut()
+                        busyUnlinkId = nil
                     }
                 }
             }
@@ -270,11 +255,7 @@ struct DevicesView: View {
                 confirmDevice = nil
             }
         } message: {
-            if let device = confirmDevice {
-                Text(device.id == model.myDeviceId
-                     ? "This iPhone will be signed out immediately. You will need a new QR code from the desktop to reconnect."
-                     : "\(device.name) will be signed out immediately and will need a new QR code from the desktop to reconnect.")
-            }
+            Text("Playback will pause and this iPhone will be signed out. Your PC and other devices stay signed in. You will need a new QR code from the desktop to sign in again.")
         }
         .task {
             await refreshAll()
@@ -491,24 +472,24 @@ struct DevicesView: View {
                 }
             }
             Spacer(minLength: 8)
-            Button {
-                confirmDevice = device
-            } label: {
-                Text(busyUnlinkId == device.id
-                     ? (device.id == model.myDeviceId ? "Signing out…" : "Disconnecting…")
-                     : (device.id == model.myDeviceId ? "Sign out" : "Disconnect"))
-                    .font(HF.semibold(12))
-                    .foregroundColor(.coral)
-                    .padding(.horizontal, 14)
-                    .frame(minWidth: 88, minHeight: 44)
-                    .background(Capsule(style: .continuous).fill(Color.coral.opacity(0.10)))
-                    .overlay(Capsule(style: .continuous).strokeBorder(Color.coral.opacity(0.28), lineWidth: 0.8))
-                    .contentShape(Capsule())
+            if device.id == model.myDeviceId {
+                Button {
+                    confirmDevice = device
+                } label: {
+                    Text(busyUnlinkId == device.id ? "Signing out…" : "Sign out")
+                        .font(HF.semibold(12))
+                        .foregroundColor(.coral)
+                        .padding(.horizontal, 14)
+                        .frame(minWidth: 88, minHeight: 44)
+                        .background(Capsule(style: .continuous).fill(Color.coral.opacity(0.10)))
+                        .overlay(Capsule(style: .continuous).strokeBorder(Color.coral.opacity(0.28), lineWidth: 0.8))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(busyUnlinkId == device.id)
+                .opacity(busyUnlinkId == device.id ? 0.6 : 1)
+                .accessibilityLabel("Sign out on this iPhone")
             }
-            .buttonStyle(.plain)
-            .disabled(busyUnlinkId == device.id)
-            .opacity(busyUnlinkId == device.id ? 0.6 : 1)
-            .accessibilityLabel(device.id == model.myDeviceId ? "Sign out on this iPhone" : "Disconnect \(device.name)")
         }
         .padding(.vertical, 7)
     }
@@ -516,7 +497,7 @@ struct DevicesView: View {
     private var footerNote: some View {
         VStack(alignment: .leading, spacing: 8) {
             Hairline()
-            Text("Scan the QR code on the desktop app to link another iPhone. Disconnect signs a device out immediately so it needs a new QR code to reconnect. Linked devices can control playback when they own the session, and can hand playback to each other through Spotify Connect.")
+            Text("Scan the QR code on the desktop app to sign in another iPhone. Each device keeps its own sign-in: sign out on a device to remove it, and your other devices stay signed in. Linked devices can control playback when they own the session, and can hand playback to each other through Spotify Connect.")
                 .font(HF.body(12))
                 .foregroundColor(.fog)
                 .lineSpacing(2.4)

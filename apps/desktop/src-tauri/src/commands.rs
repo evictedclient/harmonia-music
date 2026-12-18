@@ -172,6 +172,10 @@ pub async fn auth_cancel(app: AppHandle, state: Host<'_>) -> Result<AuthState, B
 #[tauri::command(rename_all = "snake_case")]
 pub async fn auth_logout(app: AppHandle, state: Host<'_>) -> Result<AuthState, BridgeError> {
     let state = host(&state);
+    // Pause Soloist before revoking the session so playback stops with sign-out.
+    let _ = state
+        .execute_local_command(&harmonia_protocol::PlayerCommand::Pause)
+        .await;
     let token = state.auth.lock().expect("auth lock poisoned").token.clone();
     if let Some(pair) = token {
         let url = format!("{}/v1/logout", state.backend_url());
@@ -182,15 +186,6 @@ pub async fn auth_logout(app: AppHandle, state: Host<'_>) -> Result<AuthState, B
             .timeout(std::time::Duration::from_secs(5))
             .send()
             .await;
-    }
-    let local_id = state.local_device_id();
-    {
-        let mut playback = state.playback.lock().expect("playback lock poisoned");
-        if let Some(snapshot) = playback.as_ref() {
-            if Some(snapshot.owner_device_id.as_str()) != local_id.as_deref() {
-                *playback = None;
-            }
-        }
     }
     backend::clear_auth(&state, &app, None);
     Ok(state.auth_state())
@@ -241,6 +236,15 @@ pub async fn device_unlink(
 ) -> Result<(), BridgeError> {
     let state = host(&state);
     let id = validate_token_id(&device_id, "device")?;
+    if state.local_device_id().as_deref() != Some(id.as_str()) {
+        return Err(BridgeError::new(
+            "forbidden",
+            "Each device signs in separately. Sign out on that device instead.",
+        ));
+    }
+    let _ = state
+        .execute_local_command(&harmonia_protocol::PlayerCommand::Pause)
+        .await;
     backend::api_empty(
         &state,
         &app,
@@ -250,9 +254,7 @@ pub async fn device_unlink(
         None,
     )
     .await?;
-    if state.local_device_id().as_deref() == Some(id.as_str()) {
-        backend::clear_auth(&state, &app, None);
-    }
+    backend::clear_auth(&state, &app, None);
     Ok(())
 }
 

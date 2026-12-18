@@ -111,6 +111,14 @@ pub fn clear_auth(state: &HostState, app: &AppHandle, error: Option<String>) {
         ws.connected = false;
         ws.revision = 0;
     }
+    // Signing out or losing the session must stop local playback and clear
+    // any now-playing entry shown by Windows and other apps. Local snapshot
+    // publishing is guarded by the signed-in check, so late Soloist events
+    // cannot bring the cleared track back.
+    crate::soloist::pause_when_signed_out(app.clone());
+    *state.playback.lock().expect("playback lock poisoned") = None;
+    crate::media_session::clear();
+    state.emit(app, "playback://snapshot", Option::<harmonia_protocol::PlaybackSnapshot>::None);
     audio::clear_requests(state, app);
     state.devices.lock().expect("devices lock poisoned").clear();
     state.emit(app, "devices://changed", Vec::<DeviceSummary>::new());
@@ -845,7 +853,34 @@ async fn handle_server_message(app: &AppHandle, state: &Arc<HostState>, message:
             command,
             ..
         } => {
+            // Publish the predicted pause/resume state immediately; Soloist's
+            // event confirms it a moment later. This removes the perceived
+            // delay when the phone pauses or resumes the PC.
+            let previous = state
+                .playback
+                .lock()
+                .expect("playback lock poisoned")
+                .clone();
+            let predicted = state.optimistic_command_snapshot(&command);
+            if let Some(snapshot) = predicted.clone() {
+                state.publish_local_snapshot(app, snapshot);
+            }
             let result = state.execute_local_command(&command).await;
+            if result.is_err() && predicted.is_some() {
+                // Soloist rejected the command: undo the predicted state.
+                match previous {
+                    Some(snapshot) => state.publish_local_snapshot(app, snapshot),
+                    None => {
+                        *state.playback.lock().expect("playback lock poisoned") = None;
+                        crate::media_session::clear();
+                        state.emit(
+                            app,
+                            "playback://snapshot",
+                            Option::<harmonia_protocol::PlaybackSnapshot>::None,
+                        );
+                    }
+                }
+            }
             let (ok, error) = match result {
                 Ok(()) => (true, None),
                 Err(err) => (false, Some(err.message)),

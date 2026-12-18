@@ -1006,6 +1006,13 @@ pub async fn revoke_current_device(
     .await?;
     tx.commit().await?;
     state.hub().kick_device(&auth.account_id, &auth.device_id);
+    crate::ws::stop_playback_after_device_leave(
+        &state,
+        &auth.account_id,
+        &auth.device_id,
+        &auth.device_name,
+    )
+    .await;
     broadcast_devices_changed(&state, &auth.account_id, None).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1017,6 +1024,13 @@ pub async fn revoke_device(
 ) -> Result<StatusCode, AppError> {
     if device_id.is_empty() || device_id.len() > 64 {
         return Err(AppError::not_found("Device was not found."));
+    }
+    if device_id != auth.device_id {
+        // Each device keeps its own sign-in. Disconnecting another device must
+        // never sign that device out of Harmonia.
+        return Err(AppError::forbidden(
+            "Each device signs in separately. Sign out on that device instead.",
+        ));
     }
     let now = now_ms();
     let mut tx = state.db().begin().await?;
@@ -1040,6 +1054,13 @@ pub async fn revoke_device(
     .await?;
     tx.commit().await?;
     state.hub().kick_device(&auth.account_id, &device_id);
+    crate::ws::stop_playback_after_device_leave(
+        &state,
+        &auth.account_id,
+        &device_id,
+        &auth.device_name,
+    )
+    .await;
     broadcast_devices_changed(&state, &auth.account_id, None).await;
     Ok(StatusCode::NO_CONTENT)
 }

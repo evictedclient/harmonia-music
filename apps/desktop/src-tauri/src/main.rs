@@ -6,6 +6,7 @@ mod backend;
 mod commands;
 mod config;
 mod error;
+mod media_session;
 mod soloist;
 mod state;
 mod updater;
@@ -43,6 +44,11 @@ fn main() {
             }
             soloist::spawn_auto_launch(handle.clone(), state.clone());
             updater::spawn_auto_check(handle.clone(), state.clone());
+            if let Some(window) = app.get_webview_window("main") {
+                if let Ok(hwnd) = window.hwnd() {
+                    media_session::init(handle.clone(), hwnd.0 as isize);
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

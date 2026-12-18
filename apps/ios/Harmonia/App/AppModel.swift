@@ -329,6 +329,18 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Called when the app returns to the foreground. iOS can suspend the
+    /// socket while the app is in the background or the phone is locked, so
+    /// replace it immediately instead of waiting for a stale ping timeout or a
+    /// long reconnect backoff.
+    func handleAppBecameActive() {
+        guard session != nil, !isSigningIn else { return }
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnectAttempt = 0
+        connectSocket()
+    }
+
     private func handleSocketState(_ connected: Bool) {
         wsConnected = connected
         if connected {
@@ -501,10 +513,34 @@ final class AppModel: ObservableObject {
         await performSignOut(revoke: true, expired: false, reason: nil)
     }
 
+    /// Stop music before signing out. Local files stop below; Connect playback
+    /// is paused through Spotify and PC playback gets a remote pause command.
+    /// The backend also pauses the playback owner on logout as a backstop.
+    private func pausePlaybackBeforeSignOut() async {
+        if localPlayer.isActive {
+            return
+        }
+        if let target = connectTarget {
+            try? await api.playerPause(deviceId: target.id)
+            return
+        }
+        if isRemoteOwner && wsConnected {
+            socket.send(.remoteCommand(
+                commandId: UUID().uuidString,
+                targetDeviceId: nil,
+                command: .pause
+            ))
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+    }
+
     private func performSignOut(revoke: Bool, expired: Bool, reason: String?) async {
         let hadSession = session != nil
         let previousSession = session
         let previousAccessToken = previousSession?.access_token
+        if hadSession && revoke {
+            await pausePlaybackBeforeSignOut()
+        }
         session = nil
         await api.invalidateSession()
         store.clearTokens()
@@ -618,6 +654,9 @@ final class AppModel: ObservableObject {
         case .syncState(let state):
             if let snapshot = state.playback {
                 applyRemoteSnapshot(snapshot)
+            }
+            if state.playback_revision > lastServerRevision {
+                lastServerRevision = state.playback_revision
             }
             applyRemoteSettings(state.settings, updatedAt: state.settings_updated_at)
             maybeRestorePhoneOwnership()
@@ -925,7 +964,44 @@ final class AppModel: ObservableObject {
             }
             return
         }
-        sendRemoteCommand((playback?.isPlaying ?? false) ? .pause : .play(uri: nil))
+        let shouldPause = playback?.isPlaying ?? false
+        if wsConnected {
+            applyOptimisticPlayPause(shouldPause: shouldPause)
+        }
+        sendRemoteCommand(shouldPause ? .pause : .play(uri: nil))
+    }
+
+    /// Flip playback immediately for pause/resume so the phone UI never waits
+    /// for the round trip to the PC. The next server snapshot confirms it.
+    private func applyOptimisticPlayPause(shouldPause: Bool) {
+        guard let current = playback, current.track != nil else { return }
+        let now = harmoniaNowMs() + serverClockOffsetMs
+        let duration = Double(current.track?.duration_ms ?? 0)
+        let elapsed = Double(max(0, now - current.position.timestamp_ms)) * max(0, current.position.speed)
+        var position = Double(current.position.position_ms) + elapsed
+        if duration > 0 {
+            position = min(duration, max(0, position))
+        }
+        var next = current
+        if shouldPause {
+            next.status = .paused
+            next.position = PositionAnchor(
+                position_ms: UInt64(max(0, position.rounded())),
+                timestamp_ms: now,
+                speed: 0
+            )
+        } else {
+            if duration > 0, position >= duration - 120 {
+                position = 0
+            }
+            next.status = .playing
+            next.position = PositionAnchor(
+                position_ms: UInt64(max(0, position.rounded())),
+                timestamp_ms: now,
+                speed: 1
+            )
+        }
+        playback = next
     }
 
     func skipNext() {
@@ -1309,18 +1385,9 @@ final class AppModel: ObservableObject {
     // MARK: - Devices
 
     func unlinkDevice(_ device: DeviceSummary) async {
-        if device.id == myDeviceId {
-            await signOut()
-            return
-        }
-        do {
-            try await api.unlinkDevice(id: device.id)
-            devices.removeAll { $0.id == device.id }
-            me?.devices = devices
-            showToast("\(device.name) disconnected.", level: .success)
-        } catch {
-            showToast(error.localizedDescription, level: .warn)
-        }
+        // Devices keep separate sign-ins; this phone can only sign itself out.
+        guard device.id == myDeviceId else { return }
+        await signOut()
     }
 
     // MARK: - Updates

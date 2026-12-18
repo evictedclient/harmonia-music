@@ -268,9 +268,11 @@ The SwiftUI app mirrors the same tokens and type (Syne + Manrope bundled).
 - iOS Spotify visualiser: "Ambient visual" / "iOS does not allow apps to
   capture Spotify audio. Local files show live FFT visuals, and PC playback
   mirrors live visuals from the desktop app."
-- Connection safety: "Disconnect this device?" / "It will be signed out
-  immediately and need a new QR code to reconnect." Current desktop uses
-  "Sign out this PC?".
+- Connection safety: "Sign out this PC?" / "Playback will pause and this PC
+  will be signed out. Your iPhone and other devices stay signed in. Pair this
+  PC again to reconnect." iOS uses "Sign out this iPhone?" with matching
+  wording. Devices keep independent sign-ins, so another device row has no
+  sign-out button.
 - Updates: desktop "Install and restart" / "Check for updates"; iOS "Open
   release page" / "Download IPA" with the note that sideloaded apps cannot
   replace themselves.

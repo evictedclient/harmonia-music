@@ -143,12 +143,13 @@ motion.
   shuffle, repeat, add to queue and choosing a track send remote commands over
   the backend WebSocket. Commands are acknowledged or reported as failed; a
   failed command shows a toast.
-- **Disconnect** any other device from Devices on either the desktop or the
-iPhone. Every device row has a visible button ("Disconnect" on other devices,
-"Sign out this PC" / "Sign out this iPhone" on the current one) with a
-confirmation dialog. Disconnecting revokes the device's tokens immediately,
-closes its WebSocket, and makes it sign out instead of pretending to stay
-connected. A disconnected phone or PC needs a new QR code to reconnect.
+- **Sign out** on a device from its own row in Devices ("Sign out this PC" on
+the desktop, "Sign out" on the "This iPhone" row in the app) with a
+confirmation dialog. Each device keeps its own sign-in: signing out on one
+device never signs out the others, and devices cannot sign each other out.
+Signing out pauses playback, revokes that device's tokens immediately, closes
+its WebSocket, and makes it sign out. The device needs a new QR code to sign
+in again.
 
 ## Independent playback on the phone
 

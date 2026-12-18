@@ -426,8 +426,8 @@ function deviceRow(app: App, d: DeviceSummary): string {
     <div class="device-meta"><strong>${esc(d.name)} ${current ? '<span class="badge-soft">This PC</span>' : ""}</strong><small><i class="online-dot ${d.online ? "is-on" : ""}"></i>${d.online ? "Online" : "Offline"} / ${esc(d.platform === "ios" ? "iPhone" : d.platform === "macos" ? "Mac" : d.platform)}</small></div>
     ${
       current
-        ? `<button type="button" class="btn btn-ghost btn-sm" data-action="device:unlink" data-id="${esc(d.id)}" aria-label="Sign out this PC" title="Sign out this PC">${icon("logout", "", 14)} Sign out this PC</button>`
-        : `<button type="button" class="btn btn-ghost btn-sm" data-action="device:unlink" data-id="${esc(d.id)}" aria-label="Disconnect ${esc(d.name)}" ${busy ? "disabled" : ""}>${icon("x", "", 14)} ${busy ? "Disconnecting…" : "Disconnect"}</button>`
+        ? `<button type="button" class="btn btn-ghost btn-sm" data-action="device:unlink" data-id="${esc(d.id)}" aria-label="Sign out this PC" title="Sign out this PC" ${busy ? "disabled" : ""}>${icon("logout", "", 14)} ${busy ? "Signing out…" : "Sign out this PC"}</button>`
+        : ""
     }
   </div>`;
 }
@@ -437,7 +437,7 @@ function pairingPanel(app: App): string {
     return `<div class="pairing-success">
       <span class="success-ring">${icon("check", "", 30)}</span>
       <h3>${esc(app.pairingClaimed.name)} linked.</h3>
-      <p>It can now control this PC and hand playback over. The code above was single-use.</p>
+      <p>It is signed in with its own session and can control this PC and hand playback over. Signing out on one device never signs out the other.</p>
       <button type="button" class="btn btn-secondary" data-action="pairing:create">${icon("qr", "", 16)} Link another phone</button>
     </div>`;
   }
@@ -445,7 +445,7 @@ function pairingPanel(app: App): string {
     const remaining = Math.max(0, Math.ceil((app.pairing.expires_at - Date.now()) / 1000));
     return `<div class="pairing-live">
       <div class="qr-frame" aria-label="Pairing QR code"><div class="qr-code">${app.pairing.qr_svg}</div><span class="qr-corner c1"></span><span class="qr-corner c2"></span><span class="qr-corner c3"></span><span class="qr-corner c4"></span></div>
-      <p class="pairing-instruction">Open Harmonia on your iPhone, tap <strong>Pair</strong>, and point the camera here.</p>
+      <p class="pairing-instruction">Open Harmonia on your iPhone, tap <strong>Scan desktop QR</strong>, and point the camera here.</p>
       <p class="pairing-expiry">${icon("clock", "", 14)} This code works once and expires in <strong data-el="pairing-countdown">${fmtCountdown(remaining)}</strong>.</p>
       <div class="pairing-actions">
         <button type="button" class="btn btn-secondary btn-sm" data-action="pairing:copy">${icon("copy", "", 15)} Copy link</button>
@@ -457,7 +457,7 @@ function pairingPanel(app: App): string {
   return `<div class="pairing-empty">
     <div class="pairing-art" aria-hidden="true">${icon("qr", "", 40)}<span></span></div>
     <h3>Link your phone</h3>
-    <p>Scan with Harmonia on your iPhone. Open Harmonia, tap Pair, and point the camera here.</p>
+    <p>Scan with Harmonia on your iPhone. Open Harmonia, tap Scan desktop QR, and point the camera here.</p>
     <button type="button" class="btn btn-primary" data-action="pairing:create" ${app.pairingBusy ? "disabled" : ""}>${icon("qr", "", 17)} ${app.pairingBusy ? "Creating code…" : "Show pairing code"}</button>
     ${app.pairingError ? `<p class="form-error" role="alert">${esc(app.pairingError)}</p>` : ""}
   </div>`;
@@ -482,7 +482,7 @@ export function renderDevicesModal(app: App): string {
         <div class="devices-side">
           <section class="devices-section">
             <div class="section-head"><h3>Your devices</h3><span class="section-count">${devices.length}</span></div>
-            <p class="devices-hint">Disconnect signs that device out immediately. It needs a new QR code to reconnect.</p>
+            <p class="devices-hint">Every device signs in separately. Signing out on one device never signs out the others, and it pauses playback.</p>
             <div class="device-list">${devices.length ? devices.map((d) => deviceRow(app, d)).join("") : `<p class="queue-empty">No linked devices yet.</p>`}</div>
           </section>
           <section class="devices-section">

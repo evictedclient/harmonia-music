@@ -4,7 +4,8 @@ use crate::config::{self, LocalConfig};
 use harmonia_audio::LoopbackHandle;
 use harmonia_protocol::{
     AccountSummary, ClientMessage, DeviceAuthStart, DeviceSummary, HarmoniaSettings,
-    PlaybackSnapshot, PlayerCommand, SpotifyProfile, TokenPair, PRODUCT_VERSION, PROTOCOL_VERSION,
+    PlaybackSnapshot, PlaybackStatus, PlayerCommand, PositionAnchor, SpotifyProfile, TokenPair,
+    PRODUCT_VERSION, PROTOCOL_VERSION,
 };
 use harmonia_spotify::soloist::{SoloistHandle, SoloistStateMapper};
 use serde::{Deserialize, Serialize};
@@ -452,7 +453,76 @@ impl HostState {
             ws.revision = revision;
         }
         *self.playback.lock().expect("playback lock poisoned") = Some(snapshot.clone());
+        crate::media_session::update(Some(&snapshot));
         self.emit(app, "playback://snapshot", snapshot);
+    }
+
+    /// Store a locally-owned snapshot, update the UI and media controls, and
+    /// send it to the backend for the other devices.
+    pub fn publish_local_snapshot(&self, app: &AppHandle, snapshot: PlaybackSnapshot) {
+        // Ignore Soloist events that arrive after sign-out so they cannot
+        // repopulate the cleared snapshot or Windows media session.
+        if self.auth.lock().expect("auth lock poisoned").token.is_none() {
+            return;
+        }
+        *self.playback.lock().expect("playback lock poisoned") = Some(snapshot.clone());
+        crate::media_session::update(Some(&snapshot));
+        self.emit(app, "playback://snapshot", snapshot.clone());
+        self.send_ws(ClientMessage::PlaybackState { snapshot });
+    }
+
+    /// Predict the new state for a pause or resume command on locally-owned
+    /// playback so the phone updates immediately while Soloist confirms.
+    pub fn optimistic_command_snapshot(&self, command: &PlayerCommand) -> Option<PlaybackSnapshot> {
+        let local_id = self.local_device_id()?;
+        let current = self
+            .playback
+            .lock()
+            .expect("playback lock poisoned")
+            .clone()?;
+        if current.owner_device_id != local_id || current.track.is_none() {
+            return None;
+        }
+        let now = now_ms();
+        let elapsed = ((now - current.position.timestamp_ms).max(0) as f64
+            * current.position.speed.max(0.0))
+            .round() as u64;
+        let max_position = current.track.as_ref().map(|t| t.duration_ms).unwrap_or(0);
+        let mut position = current.position.position_ms.saturating_add(elapsed);
+        if max_position > 0 {
+            position = position.min(max_position);
+        }
+        match command {
+            PlayerCommand::Pause
+                if matches!(
+                    current.status,
+                    PlaybackStatus::Playing | PlaybackStatus::Buffering
+                ) =>
+            {
+                let mut next = current;
+                next.status = PlaybackStatus::Paused;
+                next.position = PositionAnchor {
+                    position_ms: position,
+                    timestamp_ms: now,
+                    speed: 0.0,
+                };
+                Some(next)
+            }
+            PlayerCommand::Play { uri: None } if current.status != PlaybackStatus::Playing => {
+                let mut next = current;
+                if max_position > 0 && position >= max_position.saturating_sub(120) {
+                    position = 0;
+                }
+                next.status = PlaybackStatus::Playing;
+                next.position = PositionAnchor {
+                    position_ms: position,
+                    timestamp_ms: now,
+                    speed: 1.0,
+                };
+                Some(next)
+            }
+            _ => None,
+        }
     }
 
     /// Execute one command against the local Soloist process. Shared by the

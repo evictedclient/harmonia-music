@@ -11,13 +11,13 @@ use crate::backend::send_history_append;
 use crate::config;
 use crate::error::BridgeError;
 use crate::state::{now_ms, HostState, SoloistState, SoloistStatus};
-use harmonia_protocol::{PlaybackSource, PlaybackStatus};
+use harmonia_protocol::{PlaybackSource, PlaybackStatus, PlayerCommand};
 use harmonia_spotify::soloist::{
     connect, wait_for_ws_endpoint, SoloistEvent, SoloistStateMapper,
 };
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tokio::process::Command;
 
 async fn read_soloist_version(binary: &str) -> Option<String> {
@@ -522,9 +522,41 @@ async fn handle_soloist_event(
         snapshot
     };
 
-    *state.playback.lock().expect("playback lock poisoned") = Some(snapshot.clone());
-    state.emit(app, "playback://snapshot", snapshot.clone());
-    state.send_ws(harmonia_protocol::ClientMessage::PlaybackState { snapshot });
+    state.publish_local_snapshot(app, snapshot);
+    // Soloist may have just taken playback ownership back from the phone (or
+    // this PC may have started playing). Re-check whether remote watchers need
+    // capture and relay frames again so the phone shows live visuals.
+    crate::audio::reconcile_remote_capture(state, app);
+}
+
+/// Ask a running Soloist to pause after sign-out, waiting for the Soloist lock
+/// instead of skipping the pause when the lock is busy. Skips the pause if a
+/// new session was signed in before the lock was acquired.
+pub fn pause_when_signed_out(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let Some(state) = app.try_state::<Arc<HostState>>() else {
+            return;
+        };
+        let state = state.inner().clone();
+        let signed_out = |state: &HostState| {
+            state
+                .auth
+                .lock()
+                .expect("auth lock poisoned")
+                .token
+                .is_none()
+        };
+        if !signed_out(&state) {
+            return;
+        }
+        let soloist = state.soloist.lock().await;
+        if !signed_out(&state) {
+            return;
+        }
+        if let Some(handle) = soloist.handle.as_ref() {
+            let _ = handle.send_player_command(&PlayerCommand::Pause);
+        }
+    });
 }
 
 /// Try to launch Soloist at startup when it is configured and auto-launch is on.

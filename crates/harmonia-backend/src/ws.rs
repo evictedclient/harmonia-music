@@ -15,10 +15,11 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
+use crate::tokens::with_spotify_token;
 use harmonia_protocol::{
-    ClientMessage, DeviceSummary, HarmoniaSettings, PlaybackSnapshot, PlayerCommand, ServerMessage,
-    VisualizerFrame, MAX_WS_MESSAGE_BYTES, PROTOCOL_VERSION, VISUALIZER_BAND_COUNT,
-    VISUALIZER_WAVE_COUNT,
+    ClientMessage, DeviceSummary, HarmoniaSettings, PlaybackSnapshot, PlaybackStatus,
+    PlayerCommand, PositionAnchor, ServerMessage, VisualizerFrame, MAX_WS_MESSAGE_BYTES,
+    PROTOCOL_VERSION, VISUALIZER_BAND_COUNT, VISUALIZER_WAVE_COUNT,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -568,20 +569,128 @@ pub async fn load_sync_state(
 async fn persist_playback(
     state: &AppState,
     account_id: &str,
-    snapshot: &PlaybackSnapshot,
+    snapshot: &mut PlaybackSnapshot,
 ) -> Result<u64, AppError> {
-    let json = serde_json::to_string(snapshot)?;
-    let revision: i64 = sqlx::query_scalar(
-        "INSERT INTO sync_state (account_id, playback_json, playback_revision, settings_updated_at) \
-         VALUES (?, ?, 1, 0) \
-         ON CONFLICT(account_id) DO UPDATE SET playback_json = excluded.playback_json, playback_revision = sync_state.playback_revision + 1 \
-         RETURNING playback_revision",
+    // Allocate the revision first so the snapshot saved in playback_json
+    // includes the same revision as the broadcast frame and sync_state.
+    let mut tx = state.db().begin().await?;
+    sqlx::query(
+        "INSERT INTO sync_state (account_id, playback_revision, settings_updated_at) \
+         VALUES (?, 0, 0) ON CONFLICT(account_id) DO NOTHING",
     )
     .bind(account_id)
-    .bind(&json)
-    .fetch_one(state.db())
+    .execute(&mut *tx)
     .await?;
-    Ok(revision.max(0) as u64)
+    let revision: i64 = sqlx::query_scalar(
+        "UPDATE sync_state SET playback_revision = playback_revision + 1 \
+         WHERE account_id = ? RETURNING playback_revision",
+    )
+    .bind(account_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let revision = revision.max(0) as u64;
+    snapshot.revision = revision;
+    let json = serde_json::to_string(snapshot)?;
+    sqlx::query("UPDATE sync_state SET playback_json = ? WHERE account_id = ?")
+        .bind(&json)
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(revision)
+}
+
+/// Persist `snapshot` (stamping its revision and `updated_at`) and send it to
+/// the account's live devices except `exclude_device`.
+pub(crate) async fn publish_server_snapshot(
+    state: &AppState,
+    account_id: &str,
+    mut snapshot: PlaybackSnapshot,
+    exclude_device: Option<&str>,
+) -> Result<u64, AppError> {
+    snapshot.updated_at = now_ms();
+    let revision = persist_playback(state, account_id, &mut snapshot).await?;
+    state.hub().broadcast(
+        account_id,
+        exclude_device,
+        ServerMessage::PlaybackSnapshot {
+            snapshot: Box::new(snapshot),
+        },
+    );
+    Ok(revision)
+}
+
+/// Stop shared playback when a device signs out so music does not keep playing.
+/// If another device owns playback we ask it to pause and save a paused snapshot
+/// immediately; if the leaving device was the owner we clear shared playback.
+/// A best-effort Spotify pause covers owners that are offline or slow to answer.
+pub(crate) async fn stop_playback_after_device_leave(
+    state: &AppState,
+    account_id: &str,
+    leaving_device_id: &str,
+    leaving_device_name: &str,
+) {
+    let stored = match load_sync_state(state, account_id).await {
+        Ok(stored) => stored,
+        Err(_) => return,
+    };
+    let Some(snapshot) = stored.playback else {
+        return;
+    };
+    if snapshot.track.is_none() || snapshot.status == PlaybackStatus::Idle {
+        return;
+    }
+    let owner = snapshot.owner_device_id.clone();
+    let has_other_owner = !owner.is_empty() && owner != leaving_device_id;
+    if has_other_owner && state.hub().is_online(account_id, &owner) {
+        let _ = state.hub().send_to(
+            account_id,
+            &owner,
+            ServerMessage::PlaybackCommand {
+                command_id: uuid::Uuid::new_v4().to_string(),
+                from_device_id: leaving_device_id.to_string(),
+                from_device_name: leaving_device_name.to_string(),
+                command: PlayerCommand::Pause,
+            },
+        );
+    }
+    if let Ok(integration) = state.spotify() {
+        let api = integration.api.clone();
+        let pause_state = state.clone();
+        let account = account_id.to_string();
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(4), async move {
+                let _ = with_spotify_token(&pause_state, &account, |token| {
+                    let api = api.clone();
+                    async move { api.player_pause(&token, None).await }
+                })
+                .await;
+            })
+            .await;
+        });
+    }
+    let next = if has_other_owner {
+        let now = now_ms();
+        let elapsed = ((now - snapshot.position.timestamp_ms).max(0) as f64
+            * snapshot.position.speed.max(0.0))
+            .round() as u64;
+        let mut paused = snapshot.clone();
+        let max_position = paused.track.as_ref().map(|t| t.duration_ms).unwrap_or(0);
+        let mut position = paused.position.position_ms.saturating_add(elapsed);
+        if max_position > 0 {
+            position = position.min(max_position);
+        }
+        paused.status = PlaybackStatus::Paused;
+        paused.position = PositionAnchor {
+            position_ms: position,
+            timestamp_ms: now,
+            speed: 0.0,
+        };
+        paused
+    } else {
+        PlaybackSnapshot::default()
+    };
+    let _ = publish_server_snapshot(state, account_id, next, None).await;
 }
 
 async fn persist_settings(
@@ -966,8 +1075,7 @@ async fn process_client_message(
             snapshot.owner_device_id = auth.device_id.clone();
             snapshot.owner_device_name = auth.device_name.clone();
             snapshot.updated_at = now;
-            let revision = persist_playback(state, account_id, &snapshot).await?;
-            snapshot.revision = revision;
+            persist_playback(state, account_id, &mut snapshot).await?;
             state.hub().set_owner(account_id, device_id);
             state.hub().broadcast(
                 account_id,

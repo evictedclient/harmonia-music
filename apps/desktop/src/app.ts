@@ -106,7 +106,7 @@ function snapshotShape(s: PlaybackSnapshot | null): string {
 
 export class App {
   bridge!: Bridge;
-  version = "0.2.3";
+  version = "0.2.4";
   auth!: AuthState;
   settings!: HarmoniaSettings;
   soloist!: SoloistStatus;
@@ -1832,25 +1832,15 @@ export class App {
   }
 
   async unlinkDevice(id: string): Promise<void> {
-    const dev = this.devices.find((d) => d.id === id) ?? this.auth.device;
-    if (!dev) return;
-    if (dev.is_current || dev.id === this.localDeviceId) {
-      await this.logout();
-      return;
-    }
-    this.unlinkBusyId = id;
-    if (this.devicesOpen) this.renderModalHost();
-    try {
-      await this.bridge.unlinkDevice(id);
-      this.devices = this.devices.filter((d) => d.id !== id);
-      this.syncPairingClaimed(this.devices);
-      this.toast("success", `${dev.name} disconnected.`);
-    } catch (error) {
-      this.toast("error", normalizeError(error).message);
-    } finally {
-      this.unlinkBusyId = null;
-      if (this.devicesOpen) this.renderModalHost();
-    }
+    // Devices keep separate sign-ins. This action only signs out this PC when
+    // its own row is chosen; never fall back to signing out this PC for a
+    // missing or different device id.
+    const dev = this.devices.find((d) => d.id === id);
+    const isCurrent = dev
+      ? dev.is_current || dev.id === this.localDeviceId
+      : id === this.auth.device?.id;
+    if (!isCurrent) return;
+    await this.logout();
   }
 
   async checkForUpdates(manual = true): Promise<void> {
@@ -2755,22 +2745,15 @@ export class App {
       case "device:unlink": {
         const id = ds.id ?? "";
         const dev = this.devices.find((d) => d.id === id);
-        if (!dev) break;
-        if (dev.is_current || dev.id === this.localDeviceId) {
-          this.confirm(
-            "Sign out this PC?",
-            "This PC will be signed out immediately and will need a new pairing code to reconnect. Soloist is not changed.",
-            "Sign out this PC",
-            () => this.logout(),
-            { danger: true, cancelLabel: "Keep connected" },
-          );
-          break;
-        }
+        const isCurrent = dev
+          ? dev.is_current || dev.id === this.localDeviceId
+          : id === this.auth.device?.id;
+        if (!isCurrent) break;
         this.confirm(
-          "Disconnect this device?",
-          `${dev.name} will be signed out immediately and will need a new QR code to reconnect.`,
-          "Disconnect",
-          () => this.unlinkDevice(id),
+          "Sign out this PC?",
+          "Playback on this PC will pause and this PC will be signed out. Your iPhone and other devices stay signed in. Pair this PC again to reconnect.",
+          "Sign out this PC",
+          () => this.logout(),
           { danger: true, cancelLabel: "Keep connected" },
         );
         break;
@@ -2807,7 +2790,7 @@ export class App {
         }, { danger: true, cancelLabel: "Keep history" });
         break;
       case "auth:logout":
-        this.confirm("Sign out this PC?", "This PC will be signed out immediately and lose access to your library until you pair it again. Soloist is not changed.", "Sign out this PC", () => this.logout(), { danger: true, cancelLabel: "Keep connected" });
+        this.confirm("Sign out this PC?", "Playback will pause and this PC will be signed out. Your iPhone and other devices stay signed in. Pair this PC again to reconnect.", "Sign out this PC", () => this.logout(), { danger: true, cancelLabel: "Keep connected" });
         break;
       case "confirm:accept": {
         const cb = this.confirmState?.onConfirm;
