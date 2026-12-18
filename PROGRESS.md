@@ -99,6 +99,19 @@ Updated: 2026-12-18
 - Version bumped to 0.2.7 across Cargo workspace/lockfile, desktop
   package/lockfile, `tauri.conf.json`, UI version/fixtures, iOS
   `project.yml` (build 9) and the iOS version fallback.
+- Published as a normal release on 2026-12-18: tag `v0.2.7` on `main` commit
+  `2fab993`, <https://github.com/evictedclient/harmonia-music/releases/tag/v0.2.7>.
+  `/releases/latest` resolves to `v0.2.7`; the release notes were edited to
+  describe the v0.2.7 changes. Runs on `2fab993` all passed: Windows
+  `50391222639`, iOS `50391222612`, backend tag `50391222526`, main CI
+  `50391216513`, main backend `50391216426`. The iOS tag run compiled the
+  iOS parity changes and attached `Harmonia-0.2.7-unsigned.ipa` (2,569,505
+  bytes SHA-256 `32d29919…070f87`; `Info.plist` 0.2.7 build 9, zip test
+  clean). All six assets are present and return 200: installer 5,195,497
+  bytes SHA-256 `6f250604…c594430`, `.sig` 436 bytes, `latest.json` 904 bytes
+  (version 0.2.7, URL and signature match the uploaded `.sig`), portable zip
+  7,804,905 bytes and `Harmonia.exe` 21,512,704 bytes. The backend tag run
+  built the multi-arch 0.2.7 image; backend source is unchanged.
 
 ## Release v0.2.6
 
@@ -639,6 +652,10 @@ Updated: 2026-12-18
       sensitivity on desktop and iPhone, tray background mode with
       hide-on-close and single-instance restore, iOS build 8, and live
       v0.2.5 -> v0.2.6 auto-update verified.
+- [x] 0.2.7: custom rounded Windows title bar, stable Stage cover, LRCLIB
+      lyrics on desktop and iPhone Now Playing, Windows SMTC cover art, iPhone
+      Now Playing artwork/commands for every route, iOS build 9, release
+      assets verified.
 
 ## Verified
 
@@ -708,6 +725,10 @@ Updated: 2026-12-18
   `Visuals paused` with the tooltip `Visuals start when Soloist is running.`
   when Soloist was stopped (paused or mid-song); restarting Soloist restored
   capture on a new socket (55083) and `Live from the song` after Play.
+- v0.2.7 release verified: six assets on tag `2fab993` all return 200, IPA
+  `Info.plist` 0.2.7 build 9, `latest.json` version/signature match, runs
+  Windows `50391222639`, iOS `50391222612`, backend tag `50391222526`, main
+  CI `50391216513`, main backend `50391216426` all passed.
 - Local Windows debug/release builds and a WASAPI loopback capture smoke test
   were run earlier; see `docs/SETUP.md`.
 
@@ -739,6 +760,10 @@ Updated: 2026-12-18
   Oracle VM uses the existing host Caddy instead of the repository's bundled
   Caddy.
 - Sideloading with SideStore, AltStore or Sideloadly on an iPhone.
+- v0.2.7 was not auto-update-tested live on Windows and was not run on a
+  phone or simulator; the native title bar, live LRCLIB lyrics, the SMTC
+  cover in the Windows media overlay and the iPhone Lock Screen
+  art/commands/lyrics card still need live or device checks.
 - Playlist/library mutations against a live Spotify account.
 
 ## Known limits

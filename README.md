@@ -38,8 +38,12 @@ the system design.
 ## Downloads
 
 Latest release: <https://github.com/evictedclient/harmonia-music/releases/latest>
-(`v0.2.6`; the v0.2.5 → v0.2.6 desktop auto-update was verified live on
-Windows). `v0.2.6` multiplies visualiser sensitivity by 3 on desktop and
+(`v0.2.7`). `v0.2.7` adds the custom rounded Windows title bar, keeps the big
+Stage cover stable, adds LRCLIB lyrics on desktop and iPhone Now Playing,
+shows the cover in the Windows media session, and brings iPhone Now Playing /
+Lock Screen artwork, controls and the lyrics card to parity with Windows.
+The v0.2.5 → v0.2.6 desktop auto-update was verified live on Windows.
+`v0.2.6` multiplies visualiser sensitivity by 3 on desktop and
 iPhone and normalises loudness so bars move the same at any Soloist volume.
 Closing the window now hides Harmonia to the tray while Soloist, playback and
 phone sync keep running; local visual capture pauses while hidden, a tray menu
