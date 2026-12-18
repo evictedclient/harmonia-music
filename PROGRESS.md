@@ -65,6 +65,29 @@ Updated: 2026-12-18
   `cargo test -p harmonia-audio --locked` (20 passed),
   `cargo check --locked -p harmonia-desktop -p harmonia-backend`, desktop
   `npm run build` and the production fixture-leak check passed.
+- Published as a normal release on 2026-12-18: tag `v0.2.6` on `main` commit
+  `422b153`, <https://github.com/evictedclient/harmonia-music/releases/tag/v0.2.6>.
+  `/releases/latest` resolves to `v0.2.6`; the release notes were edited to
+  describe the v0.2.6 changes. Runs on `422b153` all passed: Windows
+  `50359652342`, iOS `50359652448`, backend tag `50359652382`, main CI
+  `50359646941`, main backend `50359646769`. The iOS tag run compiled the
+  Swift sensitivity change and attached `Harmonia-0.2.6-unsigned.ipa`
+  (2,473,747 bytes SHA-256 `93d6806a…817199`; `Info.plist` 0.2.6 build 8).
+  All six assets are present: installer 5,162,441 bytes SHA-256
+  `fab0c620…2b8300`, `.sig` 436 bytes, `latest.json` 904 bytes (version
+  0.2.6, URL and signature match the uploaded `.sig`), portable zip 7,736,165
+  bytes and `Harmonia.exe` 21,359,104 bytes. The backend tag run built the
+  multi-arch 0.2.6 image (`0.2.6`/`0.2`/`latest`); backend source is
+  unchanged, so the live VM stays on 0.2.4.
+- Live Windows auto-update v0.2.5 → v0.2.6: launching the installed 0.2.5
+  app (pid 10300, Soloist tree 19800/20752) triggered the start-up update
+  check; about 12 s later the installed exe was FileVersion 0.2.6 with new
+  pid 10816 and one Soloist tree (root 3096, child 28920), with no orphan and
+  window title `Harmonia`. Test processes were force-stopped afterwards with
+  none left; the installed app is now 0.2.6. The tray menu actions (Open
+  Harmonia, Play / Pause, Quit Harmonia) and tray Quit cleanup were still not
+  clicked live, and background phone control was not tested on a physical
+  iPhone.
 
 ## Release v0.2.5
 
@@ -514,6 +537,10 @@ Updated: 2026-12-18
       song" badge with 1.2 s tail, "Visuals paused" reason when Soloist is
       stopped, version bump with iOS build 7, and live v0.2.4 -> v0.2.5
       auto-update verified.
+- [x] 0.2.6: loudness-normalised bars at any Soloist volume, 3× visualiser
+      sensitivity on desktop and iPhone, tray background mode with
+      hide-on-close and single-instance restore, iOS build 8, and live
+      v0.2.5 -> v0.2.6 auto-update verified.
 
 ## Verified
 

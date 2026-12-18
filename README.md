@@ -32,7 +32,8 @@ the system design.
 ## Downloads
 
 Latest release: <https://github.com/evictedclient/harmonia-music/releases/latest>
-(`v0.2.6`). `v0.2.6` multiplies visualiser sensitivity by 3 on desktop and
+(`v0.2.6`; the v0.2.5 → v0.2.6 desktop auto-update was verified live on
+Windows). `v0.2.6` multiplies visualiser sensitivity by 3 on desktop and
 iPhone and normalises loudness so bars move the same at any Soloist volume.
 Closing the window now hides Harmonia to the tray while Soloist, playback and
 phone sync keep running; local visual capture pauses while hidden, a tray menu
