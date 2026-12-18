@@ -514,7 +514,7 @@ impl HostState {
         if self.auth.lock().expect("auth lock poisoned").token.is_none() {
             return false;
         }
-        self.local_playback_visible()
+        self.sync_enabled() && self.local_playback_visible()
     }
 
     pub fn set_sync_controls(&self, app: &AppHandle, settings: &SyncSettings) {

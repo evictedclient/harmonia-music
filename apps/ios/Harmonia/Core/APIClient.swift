@@ -134,7 +134,8 @@ actor APIClient {
         self.store = store
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
-        configuration.timeoutIntervalForResource = 60
+        // Server-song uploads, downloads and baked visualizers can be large.
+        configuration.timeoutIntervalForResource = 300
         configuration.waitsForConnectivity = false
         configuration.httpCookieStorage = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -618,6 +619,11 @@ actor APIClient {
         let dir = caches.appendingPathComponent("ServerLibrary", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    /// Remove downloaded server songs (called on sign-out).
+    static func clearServerLibraryCache() {
+        try? FileManager.default.removeItem(at: serverLibraryDirectory())
     }
 
     /// Download a server song into the app cache (once) and return its file URL.

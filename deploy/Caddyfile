@@ -26,8 +26,8 @@
 
 	reverse_proxy backend:8787 {
 		transport http {
-			read_timeout 30s
-			write_timeout 30s
+			read_timeout 10m
+			write_timeout 10m
 		}
 	}
 }

@@ -345,17 +345,29 @@ pub async fn dispatch_player_command(
         // Unsynced: this PC plays on its own and ignores the shared session.
         None
     } else {
-        let owner = state
-            .playback
-            .lock()
-            .expect("playback lock poisoned")
-            .as_ref()
-            .map(|snapshot| snapshot.owner_device_id.clone())
-            .unwrap_or_default();
-        if !owner.is_empty() && local_id.as_deref() != Some(owner.as_str()) {
-            Some(None)
+        // Prefer the account's chosen playback device so a transport command
+        // never starts Soloist on this PC while the iPhone is chosen, even
+        // when the shared snapshot is still empty.
+        let sync = state.sync_settings();
+        if let Some(chosen) = sync.playback_device_id.as_deref() {
+            if local_id.as_deref() != Some(chosen) {
+                Some(Some(chosen.to_string()))
+            } else {
+                None
+            }
         } else {
-            None
+            let owner = state
+                .playback
+                .lock()
+                .expect("playback lock poisoned")
+                .as_ref()
+                .map(|snapshot| snapshot.owner_device_id.clone())
+                .unwrap_or_default();
+            if !owner.is_empty() && local_id.as_deref() != Some(owner.as_str()) {
+                Some(None)
+            } else {
+                None
+            }
         }
     };
 

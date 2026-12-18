@@ -672,6 +672,7 @@ final class AppModel: ObservableObject {
         resetBakedVisualizer()
         bakedVisualizers.removeAll()
         bakedOrder.removeAll()
+        APIClient.clearServerLibraryCache()
         serverTracks = []
         serverLibraryLoading = false
         serverLibraryError = nil
@@ -870,6 +871,7 @@ final class AppModel: ObservableObject {
         case "target_offline": return "That device is offline."
         case "command_timeout": return "The device did not respond."
         case "bad_request": return "The device rejected the command."
+        case "sync_disabled": return "Devices are unsynced. Sync them to control music on another device."
         default: return error
         }
     }
@@ -1318,9 +1320,13 @@ final class AppModel: ObservableObject {
     /// Web API. Works for the official Spotify app on this iPhone as well as
     /// speakers and desktops.
     func handoff(to device: ConnectDevice) async {
+        if syncEnabled, let myId = myDeviceId, let chosen = playbackDeviceId, chosen != myId {
+            guard await claimPhonePlaybackDeviceIfNeeded() else { return }
+        }
         do {
             try await api.handoff(deviceId: device.id, play: true)
             localPlayer.stop()
+            if libraryPlayer.isActive { libraryPlayer.stop() }
             connectTarget = device
             didRestoreOwnership = true
             phoneUpcoming = []
@@ -1624,6 +1630,10 @@ final class AppModel: ObservableObject {
     private func sendRemoteCommand(_ command: PlayerCommand, targetDeviceId: String? = nil) {
         guard wsConnected else {
             showToast("Offline. Changes will sync when the connection returns.", level: .warn)
+            return
+        }
+        guard syncEnabled else {
+            showToast("Devices are unsynced. Sync them to control music on another device.", level: .info)
             return
         }
         let commandId = UUID().uuidString

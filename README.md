@@ -15,9 +15,9 @@ all Rust.
   control, Spotify Connect handoff, independent playback through the official
   Spotify app, and an offline local-file player with live FFT visualiser.
   Now Playing / Lock Screen / Control Center show the current track metadata
-  and cover art for every playback source (local files, server songs, Spotify
-  on the iPhone and PC-owned playback), and Now Playing has the same LRCLIB
-  lyrics card as the desktop app. Songs uploaded to the server play on the
+  and cover art for local files, Spotify on the iPhone and PC-owned playback,
+  plus track info and controls for server songs, and Now Playing has the same
+  LRCLIB lyrics card as the desktop app. Songs uploaded to the server play on the
   iPhone with visualizer frames baked on upload, so visuals work without the
   PC. A Sync / Unsync button on both apps shares one session (with a choice
   of playback device) or lets each device play different songs.
