@@ -31,12 +31,17 @@ the system design.
 ## Downloads
 
 Latest release: <https://github.com/evictedclient/harmonia-music/releases/latest>
-(`v0.2.3`; the v0.2.2 → v0.2.3 desktop auto-update was verified live on
-Windows). `v0.2.2` stops Soloist before the desktop updater installs, so the
-updated app starts Soloist cleanly. `v0.2.1` fixed desktop sync over HTTPS
-(WebSocket TLS) and the stale pairing panel after a phone is disconnected.
-`v0.2.0` added the PC-faithful iPhone visualizer relay, device disconnect
-controls and the desktop auto-updater; `v0.1.0` is the earlier prerelease.
+(`v0.2.4`; the v0.2.3 → v0.2.4 desktop auto-update was verified live on
+Windows). `v0.2.4` keeps every device's sign-in separate (signing out on one
+device never signs out the others), pauses playback everywhere when a device
+signs out, exposes playback to Windows media controls and apps that read
+media sessions via SMTC, makes phone pause/resume immediate and reconnects the
+phone socket when it returns to the foreground. `v0.2.2` stops Soloist before
+the desktop updater installs, so the updated app starts Soloist cleanly.
+`v0.2.1` fixed desktop sync over HTTPS (WebSocket TLS) and the stale pairing
+panel after a phone is disconnected. `v0.2.0` added the PC-faithful iPhone
+visualizer relay, device disconnect controls and the desktop auto-updater;
+`v0.1.0` is the earlier prerelease.
 You still need your own Spotify developer app, Spotify Premium and a
 user-supplied Soloist build + API key.
 

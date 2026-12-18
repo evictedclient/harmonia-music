@@ -2,6 +2,88 @@
 
 Updated: 2026-12-18
 
+## Release v0.2.4
+
+- Fixes from real iPhone testing and follow-up hardening:
+  - Devices keep independent sign-ins. `DELETE /v1/devices/{id}` now accepts
+    only the caller's own device id (other ids return `403 forbidden`, "Each
+    device signs in separately. Sign out on that device instead."). Desktop
+    and iPhone device lists only show a sign-out button on the current device.
+  - Signing out stops shared playback: desktop `auth_logout`/`device_unlink`
+    pause Soloist first; backend logout/self-revoke sends a `pause`
+    `PlaybackCommand` to another online playback owner, persists and broadcasts
+    a paused snapshot (or an idle snapshot when the leaving device owned
+    playback), and makes a best-effort Spotify pause request; iPhone pauses
+    Connect/local/remote playback before signing out; desktop `clear_auth`
+    clears playback and the Windows media session.
+  - Backend `persist_playback` now stamps the incremented revision into the
+    stored snapshot itself; new WS clients receive `playback.revision ==
+    playback_revision` in `sync_state`.
+  - Desktop publishes locally owned playback optimistically for pause/resume,
+    rolls back if Soloist rejects the command, ignores local Soloist events
+    after sign-out, and re-checks visualizer relay capture when Soloist changes
+    playback ownership.
+  - Desktop now publishes now-playing state to Windows System Media Transport
+    Controls (`apps/desktop/src-tauri/src/media_session.rs`): title, artist,
+    album, playback status, timeline, and play/pause/next/previous/seek
+    controls routed to the local Soloist or the remote playback owner. Apps
+    that read SMTC (Windows media overlay, Music Presence and similar) can
+    detect and control playback; Discord's built-in "Listening to Spotify"
+    still only reads the Spotify app itself.
+  - iPhone reconnects its WebSocket immediately on returning to the foreground
+    and updates pause/resume optimistically; `sync_state` now updates the
+    revision high-water mark. Devices view only offers Sign out on this iPhone.
+- Version bumped to 0.2.4 across Cargo workspace/lockfile, desktop
+  package/lockfile, `tauri.conf.json`, UI defaults/fixtures and iOS
+  `project.yml` (build 6). Local checks: `cargo test -p harmonia-backend`
+  passed (16 integration tests, including device isolation/sign-out pause and
+  stored snapshot revision), `cargo check -p harmonia-backend -p
+  harmonia-desktop` passed, desktop `npm run build` passed.
+- Published as a normal release on 2026-12-18: tag `v0.2.4` on `main` commit
+  `9304a93`, <https://github.com/evictedclient/harmonia-music/releases/tag/v0.2.4>.
+  `/releases/latest` resolves to `v0.2.4`. Runs all succeeded: Windows
+  `50321637728`, iOS `50321637881`, backend tag `50321637701`, main CI
+  `50321835576`, main backend `50321835501`. Six assets verified: IPA
+  2,473,127 bytes SHA-256 `de617aed…aff912` (`Info.plist` 0.2.4 build 6),
+  installer 5,064,574 bytes SHA-256 `47901502…598877`, `.sig` 436 bytes,
+  `latest.json` 904 bytes (version 0.2.4, URL and signature match the
+  uploaded `.sig`), portable zip 7,606,531 bytes, `Harmonia.exe` 20,961,280
+  bytes.
+- Live Windows auto-update: the installed 0.2.3 app updated itself at launch
+  to 0.2.4 (new exe FileVersion 0.2.4, new pid 31720) and started one Soloist
+  process tree under itself (pid 22344 parent 31720, child 15956, ws port
+  26444) with no orphan. Devices modal showed only "Sign out this PC" on the
+  PC row and no button on the other device; pairing text and the "Test Phone
+  linked." panel matched the new copy. Windows SMTC listing showed
+  `app.harmonia.desktop` with title/artist/album/status/timeline and working
+  play, pause and next controls: Soloist went Playing → Paused → Playing and
+  Next switched "Under Your Skin" → "the kill 2", with SMTC title, artist and
+  timeline updating to match.
+- Live backend 0.2.4 on the Oracle Cloud VM: server clone pulled to `9304a93`,
+  `.env` backed up to `~/harmonia-backups/harmonia-env-20261218-pre-0.2.4.bak`
+  (mode 600), `HARMONIA_IMAGE_TAG=0.2.4`, container recreated healthy with
+  `ghcr.io/evictedclient/harmonia-music-backend:0.2.4`. Public checks:
+  `/healthz` 200 `{"status":"ok","version":"0.2.4"}` with security headers,
+  `/v1/meta` reports 0.2.4 / protocol 1 / `spotify_configured: true`, `/device`
+  400, HTTP→HTTPS 308, existing host sites `hexiumtrades.pp.ua` 200 and
+  `octanetrades.pp.ua` 302.
+- Live API/WS checks against 0.2.4 with a newly QR-paired Test Phone: the
+  phone token's `DELETE /v1/devices/{desktop_id}` returned 403 "Each device
+  signs in separately. Sign out on that device instead." and desktop stayed
+  present/online. A fresh WS `sync_state` reported `playback_revision` 880 and
+  stored snapshot revision 880. Remote controls from the simulated phone: play
+  → playing snapshot in 24 ms, pause → paused snapshot in 24 ms, next while
+  paused → new track "Under Your Spell" playing snapshot in 34 ms; 38
+  visualizer frames arrived in ~1.5 s while watching. Signing the test phone
+  out (`POST /v1/logout`, 204) closed its socket, paused desktop Soloist
+  (paused at 903 ms), changed SMTC to Paused, and left the desktop signed in
+  and `Synced`.
+- Physical iPhone: the mirroring app reported the iPhone was on the lock
+  screen ("Unlock screen, then press Start mirroring"), so 0.2.4 was not run on
+  the physical phone. The iOS Swift changes compiled on the macOS CI runner
+  and packed the 0.2.4 build 6 IPA; sideload it to test the new foreground
+  reconnect, optimistic pause and self-only sign-out UI.
+
 ## Release v0.2.3
 
 - Patch release with the same app code as v0.2.2 (version bump only),
@@ -204,26 +286,27 @@ Updated: 2026-12-18
 
 ## Live deployment
 
-- Backend `0.2.3` is live on the owner's Oracle Cloud ARM VM (Ubuntu 24.04,
+- Backend `0.2.4` is live on the owner's Oracle Cloud ARM VM (Ubuntu 24.04,
   `132.145.26.29`) behind the existing host Caddy. Only the backend container
   runs, published on `127.0.0.1:8788` through the shared-host override
   `deploy/docker-compose.host-caddy.yml`, so the host Caddy sites on 80/443
   stay untouched. The runbook is the "Shared host with existing Caddy" section
   of `docs/DEPLOYMENT.md`.
-- Deployed 2026-12-18 from server clone `~/harmonia` on `main` at `eb78fef`:
+- Deployed 2026-12-18 from server clone `~/harmonia` on `main` at `9304a93`:
   backed up `.env` to
-  `~/harmonia-backups/harmonia-env-20261218-pre-0.2.3.bak` (mode 600), set
-  `HARMONIA_IMAGE_TAG=0.2.3`, pulled
-  `ghcr.io/evictedclient/harmonia-music-backend:0.2.3`, recreated only the
+  `~/harmonia-backups/harmonia-env-20261218-pre-0.2.4.bak` (mode 600), set
+  `HARMONIA_IMAGE_TAG=0.2.4`, pulled
+  `ghcr.io/evictedclient/harmonia-music-backend:0.2.4`, recreated only the
   backend container and confirmed it healthy. Earlier live upgrades: 0.2.0 on
   2026-12-17 from `c9a274a` (backup
-  `~/harmonia-backups/harmonia-env-20261217-pre-0.2.0.bak`), then 0.2.1 and
-  0.2.2 on 2026-12-18 (0.2.2 from `c666b63`, backup
-  `~/harmonia-backups/harmonia-env-20261218-pre-0.2.2.bak`).
+  `~/harmonia-backups/harmonia-env-20261217-pre-0.2.0.bak`), then 0.2.1,
+  0.2.2 (`c666b63`) and 0.2.3 (`eb78fef`) on 2026-12-18 (backups
+  `~/harmonia-backups/harmonia-env-20261218-pre-0.2.2.bak` and
+  `harmonia-env-20261218-pre-0.2.3.bak`).
 - Public URL uses an sslip.io hostname that resolves to the VM; the host Caddy
   site block has a Let's Encrypt certificate. Verified from the internet after
-  the 0.2.3 deploy: `/healthz` 200 (`{"status":"ok","version":"0.2.3"}`)
-  with security headers, `/v1/meta` reports `version: 0.2.3`,
+  the 0.2.4 deploy: `/healthz` 200 (`{"status":"ok","version":"0.2.4"}`)
+  with security headers, `/v1/meta` reports `version: 0.2.4`,
   `protocol_version: 1` and `spotify_configured: true`, `/device` returns the
   400 sign-in page, HTTP redirects 308 to HTTPS, existing host sites
   `hexiumtrades.pp.ua` (200) and `octanetrades.pp.ua` (302) stayed up, Caddy is
@@ -273,6 +356,11 @@ Updated: 2026-12-18
       pairing-panel fix after a phone is disconnected.
 - [x] 0.2.2: updater stops Soloist before installing an update; 0.2.3 verified
       the fix live with a clean v0.2.2 -> v0.2.3 auto-update.
+- [x] 0.2.4: self-only device sign-out, sign-out pauses shared playback,
+      stored snapshot revision fix, optimistic desktop/phone pause/resume with
+      rollback, foreground phone reconnect, visualizer capture reconciliation
+      and Windows SMTC media session; live v0.2.3 -> v0.2.4 auto-update,
+      backend 0.2.4 deploy and SMTC controls verified.
 
 ## Verified
 
@@ -299,8 +387,8 @@ Updated: 2026-12-18
 - Release page updated to cover both Windows installer/updater and iPhone IPA;
   CI workflow fixes for portable-zip/`latest.json` workflow artifacts were
   committed in `3bb815c` and passed CI run `50173348588`.
-- Live Oracle Cloud deployment runs backend 0.2.3: `/healthz` 200
-  (`version: "0.2.3"`) with security headers, `/v1/meta` reports 0.2.3 with
+- Live Oracle Cloud deployment runs backend 0.2.4: `/healthz` 200
+  (`version: "0.2.4"`) with security headers, `/v1/meta` reports 0.2.4 with
   `protocol_version: 1` and `spotify_configured: true`, `/device` responds,
   HTTP→HTTPS 308 works, container is healthy and existing host sites
   `hexiumtrades.pp.ua` (200) and `octanetrades.pp.ua` (302) stayed available;
@@ -318,6 +406,21 @@ Updated: 2026-12-18
   new Soloist process tree under the new app (local socket 15359) with no
   orphaned Soloist; UI showed `Synced`, `Connected`, `Harmonia 0.2.3`,
   protocol v1, Soloist `Running`, and `Live from system audio`.
+- v0.2.3 -> v0.2.4 desktop auto-update on Windows: launch of the installed
+  0.2.3 app updated it to FileVersion 0.2.4 (new pid 31720) and started one
+  Soloist tree under the new app (pid 22344 parent 31720, child 15956, ws port
+  26444). Devices modal showed only self sign-out; SMTC session
+  `app.harmonia.desktop` exposed title/artist/album/status/timeline and its
+  play, pause and next controls drove Soloist and updated the SMTC metadata.
+- v0.2.4 backend live checks: phone token DELETE of desktop device returned
+  403 and desktop stayed online; new WS sync_state showed stored snapshot
+  revision equal to `playback_revision` (880); simulated paired phone remote
+  play/pause/next produced snapshots in 24–34 ms and 38 visualizer frames in
+  ~1.5 s; phone logout paused desktop Soloist (903 ms), set SMTC Paused and
+  kept the desktop signed in. Test counts: `cargo test -p harmonia-backend`
+  passed 16 integration tests (incl. new `devices_stay_independent_and_sign_out_pauses_playback`),
+  `cargo check -p harmonia-backend -p harmonia-desktop` and desktop
+  `npm run build` passed.
 - Local Windows debug/release builds and a WASAPI loopback capture smoke test
   were run earlier; see `docs/SETUP.md`.
 
@@ -331,9 +434,14 @@ Updated: 2026-12-18
   been exercised end to end.
 - Physical iPhone: install the unsigned IPA with SideStore/AltStore/Sideloadly,
   QR pairing, remote control, Connect handoff, local-file FFT playback, PC→
-  iPhone visualizer mirroring, Disconnect/Sign out and Settings → Updates.
-  The iOS Swift changes compile on macOS CI and pack an IPA, but were not run
-  on a device or simulator.
+  iPhone visualizer mirroring, self sign-out and Settings → Updates. The 0.2.4
+  iOS Swift changes (foreground reconnect, optimistic pause, self-only sign-out
+  UI) compile on macOS CI and pack the IPA, but were not run on a device or
+  simulator; the iPhone mirroring window reported the phone was locked.
+- Desktop Sign out button while playing was not clicked live (it would clear
+  the PC session); the phone sign-out pause was verified live on the PC, and
+  the desktop `auth_logout`/`clear_auth` pause and media-session clear paths
+  pass cargo check and backend tests.
 - iOS Swift compiles on the macOS CI runner and the workflow packs/uploads the
   unsigned IPA, but no simulator or device UI run was done locally.
 - Hand-driven desktop UI click-through; automated builds and screenshots exist,
