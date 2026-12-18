@@ -5,13 +5,50 @@ Updated: 2026-12-18
 ## Release v0.2.3
 
 - Patch release with the same app code as v0.2.2 (version bump only),
-  published to live-test the desktop updater fix on the installed v0.2.2 build.
-  The earlier v0.2.0 -> v0.2.1 and v0.2.1 -> v0.2.2 updates were run by app
-  versions that did not contain the stop-Soloist fix and both orphaned Soloist;
-  v0.2.2 contains the fix, so updating v0.2.2 -> v0.2.3 exercises it.
+  published as a normal release on 2026-12-18 to live-test the desktop updater
+  fix on the installed v0.2.2 build:
+  <https://github.com/evictedclient/harmonia-music/releases/tag/v0.2.3>
+  (tag `v0.2.3` on `main`, commit `eb78fef`). `/releases/latest` resolves to
+  `v0.2.3`.
 - Version bumped to 0.2.3 across Cargo workspace/lockfile, desktop
   package/lockfile, `tauri.conf.json`, UI defaults/fixtures and iOS
-  `project.yml` (build 5).
+  `project.yml` (build 5). Local checks: desktop `npm run build` and
+  `cargo check --locked -p harmonia-desktop` passed.
+- Runs on `eb78fef`: Windows release `50189268310`, iOS `50189268340`,
+  backend tag `50189268291`, main CI `50189263458` and main backend
+  `50189263562` — all success. Release assets verified (6 assets, not a
+  prerelease, all URLs 200): `Harmonia-0.2.3-unsigned.ipa` (2,473,290 bytes,
+  SHA-256 `5586f91197e0e471e61a5f154d633609ffda711672b9553e600327914fdc44ff`;
+  `Info.plist` 0.2.3 build 5), `Harmonia_0.2.3_x64-setup.exe` (5,041,454
+  bytes, SHA-256
+  `49aaac776460fbe84327f4ccf09f9d0d0e7c82f76f434c0c3cc0c8f52e8a05c2`),
+  `Harmonia_0.2.3_x64-setup.exe.sig` (436 bytes), `latest.json` (904 bytes;
+  version 0.2.3, URL and signature match the uploaded `.sig`),
+  `Harmonia-windows-portable.zip` (7,574,681 bytes) and `Harmonia.exe`
+  (20,839,936 bytes).
+- Live auto-update test (2026-12-18): the installed v0.2.2 app was launched
+  and its start-up update check downloaded and installed v0.2.3. The
+  relaunched app reports FileVersion 0.2.3 (new pid) and started one Soloist
+  process tree under itself (Soloist 2.0.0.36, local socket 15359;
+  `soloist.pid`/`ws.addr`/`ws.port` recreated by the new app) with no orphaned
+  Soloist left behind. Desktop UI showed `Synced`, Settings → Account
+  `Connected` / `Harmonia 0.2.3` / protocol v1, Settings → Soloist `Running`,
+  and the stage `Live from system audio`. The earlier v0.2.0 -> v0.2.1 and
+  v0.2.1 -> v0.2.2 updates were run by app versions without the stop-Soloist
+  fix and both orphaned Soloist; v0.2.2 contains the fix, so the v0.2.2 ->
+  v0.2.3 update exercised it. The manual "Check for updates" button was
+  clicked on 0.2.3 but no visible result was captured; manual install uses
+  the same stop-then-install path as the automatic update.
+- Backend 0.2.3 deployed to the live Oracle Cloud VM: server clone pulled to
+  `eb78fef`, `.env` backed up to
+  `~/harmonia-backups/harmonia-env-20261218-pre-0.2.3.bak` (mode 600),
+  `HARMONIA_IMAGE_TAG=0.2.3`, backend container recreated healthy
+  (`ghcr.io/evictedclient/harmonia-music-backend:0.2.3`). Public checks:
+  `/healthz` 200 `{"status":"ok","version":"0.2.3"}` with security headers,
+  `/v1/meta` reports `version: 0.2.3`, `protocol_version: 1`,
+  `spotify_configured: true`, `/device` 400 sign-in page, HTTP→HTTPS 308,
+  existing sites `hexiumtrades.pp.ua` 200 and `octanetrades.pp.ua` 302, Caddy
+  active, backend listens only on `127.0.0.1:8788`.
 
 ## Release v0.2.2
 
@@ -29,6 +66,16 @@ Updated: 2026-12-18
 - Checks: `cargo test --locked --workspace --exclude harmonia-desktop` passed
   (107 tests), `cargo check --locked -p harmonia-desktop` passed and desktop
   `npm run build` passed.
+- Published as a normal release on 2026-12-18 (tag `v0.2.2` on `c666b63`) with
+  6 assets (`Harmonia-0.2.2-unsigned.ipa`, 2,473,356 bytes, build 4;
+  `Harmonia_0.2.2_x64-setup.exe`, 5,042,032 bytes; `.sig`; `latest.json`;
+  `Harmonia-windows-portable.zip`, 7,570,483 bytes; `Harmonia.exe`,
+  20,839,936 bytes). Runs on `c666b63`: Windows `50187483006`, iOS
+  `50187482959`, backend tag `50187482954`, main CI `50187477569`, main
+  backend `50187477538` — all success. Backend 0.2.2 was deployed healthy on
+  the live VM before the 0.2.3 upgrade. The installed v0.2.1 app updated to
+  v0.2.2, but v0.2.1 did not contain the fix, so that update orphaned Soloist
+  as expected; the v0.2.2 -> v0.2.3 update confirmed the fix.
 
 ## Release v0.2.1
 
@@ -157,24 +204,28 @@ Updated: 2026-12-18
 
 ## Live deployment
 
-- Backend `0.2.0` is live on the owner's Oracle Cloud ARM VM (Ubuntu 24.04,
+- Backend `0.2.3` is live on the owner's Oracle Cloud ARM VM (Ubuntu 24.04,
   `132.145.26.29`) behind the existing host Caddy. Only the backend container
   runs, published on `127.0.0.1:8788` through the shared-host override
   `deploy/docker-compose.host-caddy.yml`, so the host Caddy sites on 80/443
   stay untouched. The runbook is the "Shared host with existing Caddy" section
   of `docs/DEPLOYMENT.md`.
-- Deployed 2026-12-17 from server clone `~/harmonia` clean on `main` at
-  `c9a274a`: pulled `ghcr.io/evictedclient/harmonia-music-backend:0.2.0`
-  (index digest `sha256:f437756d…314e86`), recreated only the backend container
-  and confirmed it healthy. The server `.env` (mode 600) has
-  `HARMONIA_IMAGE_TAG=0.2.0`; a mode-600 pre-deploy copy is at
-  `~/harmonia-backups/harmonia-env-20261217-pre-0.2.0.bak`.
+- Deployed 2026-12-18 from server clone `~/harmonia` on `main` at `eb78fef`:
+  backed up `.env` to
+  `~/harmonia-backups/harmonia-env-20261218-pre-0.2.3.bak` (mode 600), set
+  `HARMONIA_IMAGE_TAG=0.2.3`, pulled
+  `ghcr.io/evictedclient/harmonia-music-backend:0.2.3`, recreated only the
+  backend container and confirmed it healthy. Earlier live upgrades: 0.2.0 on
+  2026-12-17 from `c9a274a` (backup
+  `~/harmonia-backups/harmonia-env-20261217-pre-0.2.0.bak`), then 0.2.1 and
+  0.2.2 on 2026-12-18 (0.2.2 from `c666b63`, backup
+  `~/harmonia-backups/harmonia-env-20261218-pre-0.2.2.bak`).
 - Public URL uses an sslip.io hostname that resolves to the VM; the host Caddy
   site block has a Let's Encrypt certificate. Verified from the internet after
-  the 0.2.0 deploy: `/healthz` 200 (`{"status":"ok","version":"0.2.0"}`)
-  with security headers, `/v1/meta` reports `version: 0.2.0`,
+  the 0.2.3 deploy: `/healthz` 200 (`{"status":"ok","version":"0.2.3"}`)
+  with security headers, `/v1/meta` reports `version: 0.2.3`,
   `protocol_version: 1` and `spotify_configured: true`, `/device` returns the
-  sign-in page, HTTP redirects 308 to HTTPS, existing host sites
+  400 sign-in page, HTTP redirects 308 to HTTPS, existing host sites
   `hexiumtrades.pp.ua` (200) and `octanetrades.pp.ua` (302) stayed up, Caddy is
   active, and the backend listens only on `127.0.0.1:8788`.
 - Server `.env` is mode 600 with a generated 32-byte `HARMONIA_MASTER_KEY` and
@@ -218,6 +269,10 @@ Updated: 2026-12-18
       Disconnect/Sign out flows with ghost-session cleanup, signed desktop
       auto-updater with `latest.json`, iOS release checker, normal `v0.2.0`
       GitHub release and live backend 0.2.0 deploy on Oracle Cloud.
+- [x] 0.2.1: desktop sync WebSocket TLS (`rustls-tls-webpki-roots`) and stale
+      pairing-panel fix after a phone is disconnected.
+- [x] 0.2.2: updater stops Soloist before installing an update; 0.2.3 verified
+      the fix live with a clean v0.2.2 -> v0.2.3 auto-update.
 
 ## Verified
 
@@ -244,26 +299,41 @@ Updated: 2026-12-18
 - Release page updated to cover both Windows installer/updater and iPhone IPA;
   CI workflow fixes for portable-zip/`latest.json` workflow artifacts were
   committed in `3bb815c` and passed CI run `50173348588`.
-- Live Oracle Cloud deployment runs backend 0.2.0: `/healthz` 200
-  (`version: "0.2.0"`) with security headers, `/v1/meta` reports 0.2.0 with
+- Live Oracle Cloud deployment runs backend 0.2.3: `/healthz` 200
+  (`version: "0.2.3"`) with security headers, `/v1/meta` reports 0.2.3 with
   `protocol_version: 1` and `spotify_configured: true`, `/device` responds,
   HTTP→HTTPS 308 works, container is healthy and existing host sites
   `hexiumtrades.pp.ua` (200) and `octanetrades.pp.ua` (302) stayed available;
   HTTPS certificate valid to 2027-03-17.
+- v0.2.1 live pass on Windows: sync `Synced` over `wss`; QR pairing, claim,
+  device list and Disconnect worked; the pairing panel returned to `Show
+  pairing code` after disconnect; Soloist 2.0.0.36 launched from Settings and
+  Spotify Connect device "Harmonia Desktop" played from Harmonia with stage
+  `Live from system audio`; a simulated paired iPhone WebSocket client
+  received 104 visualizer frames in 4 s (64 bands, 128 waveform values,
+  48 kHz), `command_ack ok=true` for remote pause, play and volume 45 → 40,
+  and saw playback state change. No physical iPhone was available.
+- v0.2.2 -> v0.2.3 desktop auto-update on Windows: the installed 0.2.2 app's
+  start-up check installed v0.2.3, relaunched as 0.2.3, and started a single
+  new Soloist process tree under the new app (local socket 15359) with no
+  orphaned Soloist; UI showed `Synced`, `Connected`, `Harmonia 0.2.3`,
+  protocol v1, Soloist `Running`, and `Live from system audio`.
 - Local Windows debug/release builds and a WASAPI loopback capture smoke test
   were run earlier; see `docs/SETUP.md`.
 
 ## Not verified locally (needs hardware/live testing)
 
-- Live Spotify sign-in and pairing were confirmed by the owner; 0.2.0 catalogue,
-  playback, playlist/library mutations and visualizer mirroring on a physical
-  PC + iPhone have not been exercised end to end.
-- Soloist playback (user-supplied Soloist binary and API key not present).
-- 0.2.0 visualizer mirroring between PC and physical iPhone, Disconnect/Sign
-  out on both apps, desktop update check and auto-update install/relaunch, and
-  iOS Settings → Updates have not been run end to end on devices. The backend
-  is live at 0.2.0 and the normal v0.2.0 release is published for that test;
-  observing an actual desktop auto-update install needs a newer release.
+- Live Spotify sign-in and pairing were confirmed by the owner; on Windows,
+  Soloist playback, desktop sync, QR pairing/claim/disconnect, the visualizer
+  relay (with a simulated iPhone client) and the desktop auto-update
+  v0.2.2 -> v0.2.3 were exercised. Real Spotify catalogue/playback/queue/
+  playlist mutations and visualizer mirroring on a physical iPhone have not
+  been exercised end to end.
+- Physical iPhone: install the unsigned IPA with SideStore/AltStore/Sideloadly,
+  QR pairing, remote control, Connect handoff, local-file FFT playback, PC→
+  iPhone visualizer mirroring, Disconnect/Sign out and Settings → Updates.
+  The iOS Swift changes compile on macOS CI and pack an IPA, but were not run
+  on a device or simulator.
 - iOS Swift compiles on the macOS CI runner and the workflow packs/uploads the
   unsigned IPA, but no simulator or device UI run was done locally.
 - Hand-driven desktop UI click-through; automated builds and screenshots exist,

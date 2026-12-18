@@ -103,7 +103,7 @@ the backend container, published on loopback, and add a site block to the
 host Caddy. The repo includes `deploy/docker-compose.host-caddy.yml` for this.
 
 1. Configure `~/harmonia/.env` (mode 600) with `PUBLIC_URL=https://<domain>`,
-   `HARMONIA_DOMAIN=<domain>`, `HARMONIA_IMAGE_TAG=0.2.0`, the Spotify keys and
+   `HARMONIA_DOMAIN=<domain>`, `HARMONIA_IMAGE_TAG=0.2.3`, the Spotify keys and
    a `HARMONIA_MASTER_KEY` from `openssl rand -base64 32`.
 2. Add the site block to the host Caddyfile. Back up first, append once, then
    validate and reload:
@@ -243,9 +243,13 @@ live on Oracle Cloud on 2026-12-17: Let's Encrypt TLS, HTTP→HTTPS redirect,
 `/healthz`, `/v1/meta` (`spotify_configured: true` after adding the Spotify
 credentials with `~/set-harmonia-spotify.sh`), `/device`, security headers, and
 isolation of the backend port from the internet. The owner confirmed live
-sign-in and device pairing work. The deployed backend was upgraded to v0.2.0
-on 2026-12-17 from `main` commit `c9a274a` using the shared-host override;
-`/healthz` and `/v1/meta` report `version: "0.2.0"` and the container is
-healthy. The backend image workflow publishes tags `X.Y.Z`, `X.Y`, `latest`
-and `main`; it serializes runs and builds `linux/amd64` and `linux/arm64` on
-native runners to avoid QEMU timeouts and shared-cache races.
+sign-in and device pairing work. The deployed backend was upgraded to v0.2.3
+on 2026-12-18 from `main` commit `eb78fef` using the shared-host override;
+`/healthz` and `/v1/meta` report `version: "0.2.3"`, `spotify_configured:
+true`, existing host sites stayed up and the container is healthy. Earlier
+upgrades went through v0.2.0 (2026-12-17, `c9a274a`), v0.2.1 and v0.2.2
+(2026-12-18, `c666b63`); mode-600 `.env` backups are in `~/harmonia-backups`
+(`harmonia-env-20261218-pre-0.2.3.bak` is the latest). The backend image
+workflow publishes tags `X.Y.Z`, `X.Y`, `latest` and `main`; it serializes
+runs and builds `linux/amd64` and `linux/arm64` on native runners to avoid
+QEMU timeouts and shared-cache races.
