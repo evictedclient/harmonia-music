@@ -41,11 +41,15 @@ the system design.
 ## Downloads
 
 Latest release: <https://github.com/evictedclient/harmonia-music/releases/latest>
-(`v0.3.0`). `v0.3.0` adds a Sync / Unsync button on Windows and iPhone with a
-playback-device choice while synced (and independent playback while unsynced),
-a server song library where you upload your own audio that plays on the iPhone,
-and baked visualizer frames saved on the server so the iPhone draws visuals
-without the PC. `v0.2.7` adds the custom rounded Windows title bar, keeps the big
+(`v0.3.2`). `v0.3.2` fixes desktop media keys so they follow the chosen playback
+device, lowers iPhone memory use for baked visualizer frames, confirms server
+song deletion and improves playback error messages; it includes the `v0.3.1`
+fixes (iPhone handoff and unsynced controls, longer transfer timeouts, cached
+songs cleared on sign-out). `v0.3.0` adds the Sync / Unsync button on Windows
+and iPhone with a playback-device choice while synced (and independent
+playback while unsynced), a server song library where you upload your own audio
+that plays on the iPhone, and baked visualizer frames saved on the server so
+the iPhone draws visuals without the PC. `v0.2.7` adds the custom rounded Windows title bar, keeps the big
 Stage cover stable, adds LRCLIB lyrics on desktop and iPhone Now Playing,
 shows the cover in the Windows media session, and brings iPhone Now Playing /
 Lock Screen artwork, controls and the lyrics card to parity with Windows.

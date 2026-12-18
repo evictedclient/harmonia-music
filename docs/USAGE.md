@@ -55,8 +55,9 @@ window back instead of starting a second copy.
   Harmonia server (up to 40 MiB and 60 minutes per song); the server computes
   visualiser frames when the upload finishes. Tap a song to play it on the
   iPhone; it downloads once and plays without the PC, Spotify or a synced
-  session. Lock-screen controls work. The trash button deletes the song,
-  its audio and its baked visuals from the server.
+  session. Lock-screen controls work. The trash button asks for
+  confirmation, then deletes the song, its audio and its baked visuals from
+  the server.
 - **Baked visuals**: server songs show **Baked visuals · Harmonia library**
   in Now Playing. The iPhone fetches the saved frames from the server and
   plays them in step with the song, so visuals work even when the PC is off
@@ -89,7 +90,7 @@ window back instead of starting a second copy.
 - Windows media controls — the media overlay, hardware media keys and apps
   that read Windows media sessions — show the current title, artist, album
   and cover art. Their play, pause, previous, next and seek controls act on
-  Harmonia (or on the device that owns playback).
+  Harmonia (or on the chosen playback device while synced).
 - On iPhone, the Lock Screen, Control Center, Dynamic Island and other apps
   that read iOS Now Playing show the current title, artist, album and cover
   art for local files, Spotify on the iPhone and PC-owned playback. Their

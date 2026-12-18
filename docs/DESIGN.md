@@ -300,8 +300,10 @@ The SwiftUI app mirrors the same tokens and type (Syne + Manrope bundled).
 - Library and Devices link to **Harmonia library** (server songs): a gradient
   header card with a "Baked visuals from your server" badge, Upload songs /
   Play all buttons, rows with title, artist, album · format, duration and a
-  delete button. Now Playing shows "Baked visuals · Harmonia library" when
-  baked frames play; unsynced devices show no remote-owner hint.
+  delete button (asks to confirm first). Now Playing shows "Baked visuals ·
+  Harmonia library" when baked frames play, "Loading baked visuals…" while
+  they load and "Ambient visual" if they cannot load; unsynced devices show
+  no remote-owner hint.
 - Touch targets ≥ 44 px. No hover-dependent controls. Dynamic Type for body.
 
 ## Copy deck (use these, adapt case)

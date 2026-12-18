@@ -2,6 +2,76 @@
 
 Updated: 2026-12-18
 
+## Release v0.3.2 — reliable media-key routing and iPhone library polish (latest)
+
+- v0.3.2 fixes found in an audit of v0.3.0/v0.3.1:
+  - Windows media keys / media overlay (`media_session.rs`) now call
+    `commands::dispatch_player_command` instead of their own owner lookup, so
+    Play/Pause/Next/Previous/Seek go to the chosen iPhone while synced
+    instead of starting Soloist on the PC when the shared snapshot is empty.
+  - iOS `BakedVisualizer.swift` keeps one payload `Data` and decodes frames
+    on demand (previously it copied the payload three times and pre-decoded
+    every frame, about 100+ MB for a 60-minute upload); a failed fetch or
+    parse now shows "Ambient visual" instead of a stuck "Loading baked
+    visuals…".
+  - iPhone server library: delete asks for confirmation;
+    `ServerLibraryPlayer` reports an unplayable `AVPlayerItem` through a
+    toast; remote-command errors `not_playing` and `sync_disabled` show plain
+    text on iPhone and PC.
+  - Carries all v0.3.1 fixes: desktop Play routing through the chosen device
+    and sync-gated local publishing; iPhone claims the playback device before
+    Spotify Connect handoff, stops server playback during handoff, blocks
+    remote commands while unsynced, clears cached server songs on sign-out,
+    and raises the URLSession resource timeout to 300 s; bundled Caddy
+    `read_timeout`/`write_timeout` raised to 10m; README artwork wording
+    corrected.
+- Backend source is unchanged since v0.3.0; the live backend remains 0.3.0.
+- Version bumped to 0.3.2 (iOS build 12) across Cargo workspace/lockfile,
+  desktop package/lockfile, `tauri.conf.json`, UI version/fixtures, iOS
+  `project.yml` and the iOS version fallback.
+- Checks after the v0.3.2 edits: `cargo check --locked -p harmonia-desktop`
+  (no warnings), `cargo test --locked -p harmonia-desktop` (11 passed) and
+  desktop `npm run build` passed. After the v0.3.1 edits,
+  `cargo test --locked -p harmonia-backend` passed (18 unit, 16 integration
+  and 2 `library_sync` tests). iOS was not compiled locally; the macOS
+  `iOS unsigned IPA` tag run `50410608693` on `fadc235` passed (Rust iOS
+  library, XcodeGen, Swift build, IPA package), so the new Swift edits
+  compile. They were not run on a phone or simulator.
+- Published as a normal release on 2026-12-18: tag `v0.3.2` on `main` commit
+  `fadc235`, <https://github.com/evictedclient/harmonia-music/releases/tag/v0.3.2>;
+  `/releases/latest` resolves to `v0.3.2`. Runs on `fadc235` all passed:
+  Windows `50410608777`, iOS `50410608693`, backend tag `50410608767`, main
+  CI `50410604680`, main backend `50410604422`.
+- Assets verified (six, all HTTP 200): `Harmonia-0.3.2-unsigned.ipa`
+  (2,737,317 bytes, SHA-256 `2c745c33…0794bc5`; `Info.plist` 0.3.2 build 12,
+  `unzip -t` clean), installer `Harmonia_0.3.2_x64-setup.exe` 5,217,845 bytes
+  SHA-256 `7aa21356…b574e3`, `.sig` 436 bytes, `latest.json` 904 bytes
+  (version 0.3.2, URL and signature match the uploaded `.sig`), portable zip
+  7,826,245 bytes and `Harmonia.exe` 21,606,912 bytes. Release notes for
+  v0.3.2 replaced the generated template; v0.3.0 and v0.3.1 notes were
+  corrected (v0.3.0 no longer claims Lock Screen artwork for server songs;
+  v0.3.1 is marked superseded).
+- v0.3.1 (tag `v0.3.1` on `44c64b5`, superseded by v0.3.2) was published
+  earlier the same day: runs Windows `50407430217`, iOS `50407430235`,
+  backend tag `50407430224` and main CI `50407424858` passed; the first main
+  backend run `50407424932` failed on a transient `ghcr.io` DNS timeout and
+  passed on rerun. Its generated release notes were replaced with a fix list.
+- Live backend stays 0.3.0 on the Oracle Cloud VM (backend source unchanged
+  since v0.3.0): `/healthz` and `/v1/meta` report 0.3.0 and
+  `/v1/library/tracks` returns 401 without a token. The bundled Caddyfile now
+  uses 10-minute read/write timeouts; the live host Caddy config was not
+  changed.
+- Audit (one `freebuff-auditor` pass over v0.3.0/v0.3.1) found the SMTC
+  routing bypass and the baked-visualizer memory copies fixed here. Left as
+  follow-ups: the PC cannot start a song on an idle chosen iPhone (the phone
+  reports nothing playing in plain text; start playback on the phone first),
+  a backend `JoinError` during baking can leave an orphan audio file, and
+  playback-routing tests are still backend-only.
+- Not tested live: desktop auto-update (v0.3.0/v0.3.1 → v0.3.2), sync
+  controls and the device picker in a running Tauri window, media keys in a
+  live Windows session, iPhone server-library upload/playback/baked visuals,
+  sync and handoff on a physical iPhone, and real MP3/M4A/FLAC uploads.
+
 ## Release v0.3.0 — device sync toggle, server song library, baked visuals
 
 - Sync mode and playback device: a Sync / Unsync button on both the desktop
