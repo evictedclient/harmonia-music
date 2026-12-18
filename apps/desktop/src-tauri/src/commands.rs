@@ -410,6 +410,33 @@ pub async fn player_command(
 // Sync mode and chosen playback device
 // ---------------------------------------------------------------------------
 
+/// The Spotify URI Soloist is on right now (playing or paused), if any.
+fn local_spotify_track(state: &Arc<HostState>) -> Option<String> {
+    let snapshot = state
+        .local_playback
+        .lock()
+        .expect("local playback lock poisoned")
+        .clone()?;
+    if snapshot.status == harmonia_protocol::PlaybackStatus::Idle {
+        return None;
+    }
+    snapshot
+        .track
+        .map(|track| track.uri)
+        .filter(|uri| uri.starts_with("spotify:"))
+}
+
+/// Ask another signed-in device to start a song this PC was playing, so a
+/// Spotify track moves from Soloist to the iPhone with no upload.
+fn send_play_to_device(state: &Arc<HostState>, device_id: &str, uri: Option<String>) {
+    let Some(uri) = uri else { return };
+    let _ = state.send_ws(ClientMessage::RemoteCommand {
+        target_device_id: Some(device_id.to_string()),
+        command_id: uuid::Uuid::new_v4().to_string(),
+        command: PlayerCommand::Play { uri: Some(uri) },
+    });
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn sync_set_enabled(
     app: AppHandle,
@@ -417,6 +444,11 @@ pub async fn sync_set_enabled(
     enabled: bool,
 ) -> Result<harmonia_protocol::SyncSettings, BridgeError> {
     let state = host(&state);
+    let handoff_uri = if enabled && !state.sync_enabled() && state.local_playback_visible() {
+        local_spotify_track(&state)
+    } else {
+        None
+    };
     let settings: harmonia_protocol::SyncSettings = backend::api_json(
         &state,
         &app,
@@ -427,6 +459,13 @@ pub async fn sync_set_enabled(
     )
     .await?;
     backend::apply_sync_settings(&app, &state, settings.clone()).await;
+    if settings.sync_enabled {
+        if let Some(chosen) = settings.playback_device_id.as_deref() {
+            if state.local_device_id().as_deref() != Some(chosen) {
+                send_play_to_device(&state, chosen, handoff_uri);
+            }
+        }
+    }
     Ok(settings)
 }
 
@@ -438,6 +477,11 @@ pub async fn sync_set_device(
 ) -> Result<harmonia_protocol::SyncSettings, BridgeError> {
     let state = host(&state);
     let device_id = validate_token_id(&device_id, "playback device")?;
+    let handoff_uri = if state.local_playback_visible() {
+        local_spotify_track(&state)
+    } else {
+        None
+    };
     let settings: harmonia_protocol::SyncSettings = backend::api_json(
         &state,
         &app,
@@ -448,6 +492,9 @@ pub async fn sync_set_device(
     )
     .await?;
     backend::apply_sync_settings(&app, &state, settings.clone()).await;
+    if settings.sync_enabled && state.local_device_id().as_deref() != Some(device_id.as_str()) {
+        send_play_to_device(&state, &device_id, handoff_uri);
+    }
     Ok(settings)
 }
 

@@ -296,7 +296,9 @@ The SwiftUI app mirrors the same tokens and type (Syne + Manrope bundled).
   to unsync; shoal **Unsynced** pill otherwise), a short mode hint, and while
   synced a "Play from" row of device chips (This iPhone / PC name, selected
   chip in lantern). The Devices tab repeats the toggle and device list in its
-  sync card.
+  sync card. A Spotify song, album, playlist or artist tapped on an idle
+  iPhone starts in the official Spotify app on the iPhone automatically
+  through Spotify Connect (no upload required).
 - Library and Devices link to **Harmonia library** (server songs): a gradient
   header card with a "Baked visuals from your server" badge, Upload songs /
   Play all buttons, rows with title, artist, album · format, duration and a

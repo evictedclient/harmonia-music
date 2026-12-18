@@ -254,6 +254,12 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
   its own players). While unsynced, the backend ignores `playback_state`,
   answers `remote_command` with `sync_disabled` and does not relay live
   visualizer frames; each device plays its own music.
+- Switching the chosen device from the PC to the iPhone (`sync_set_device`)
+  captures the Spotify track Soloist was on and sends a remote `play` command
+  to the iPhone after the switch; `sync_set_enabled` does the same when
+  enabling sync with the iPhone already chosen. The iPhone picks that up even
+  when idle (see below), so a Spotify song moves from Soloist to the official
+  Spotify app with no upload.
 - Server music library: the iPhone uploads audio over `POST /v1/library/tracks`
   (raw body, max 40 MiB, MP3/M4A/MP4/WAV/FLAC). The backend streams the upload
   to `<library_dir>/<account_id>/<id>.<ext>` (default `library` next to the
@@ -282,6 +288,16 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
   iPhone's Connect device and sends `/v1/player/play`, `/pause`, `/next`,
   `/previous`, `/seek`, `/volume`, `/shuffle`, `/repeat`, `/player/queue`.
   The backend proxies these to Spotify Web API with optional `device_id`.
+- Automatic Spotify on the iPhone: when a Spotify item is tapped on an idle
+  iPhone (or a remote `play`/`activate` arrives while the iPhone is the
+  chosen device), `AppModel.ensurePhoneSpotifyTarget` claims the phone as
+  playback device, refreshes `/v1/playback/connect-devices`, picks the
+  official Spotify app on this iPhone (`smartphone`/`tablet` device matching
+  the phone name, or the only one), sets it as `connectTarget` and starts
+  playback with `/v1/player/play?device_id`. If Spotify does not list the
+  phone yet, the app opens `spotify:<type>:<id>` through the `spotify` URL
+  scheme (`LSApplicationQueriesSchemes`) and adopts the phone's Connect device
+  on the next foreground (`pendingSpotifyAdopt`). No upload or PC is needed.
 - For local files, iOS uses its own AVAudioEngine pipeline; no Spotify or
   backend dependency is needed once signed in/paird for sync.
 

@@ -14,6 +14,10 @@ all Rust.
 - **iPhone companion** — SwiftUI app with QR login/pairing, real-time remote
   control, Spotify Connect handoff, independent playback through the official
   Spotify app, and an offline local-file player with live FFT visualiser.
+  Spotify songs, albums and playlists tapped on the iPhone start in the
+  official Spotify app on the iPhone automatically through Spotify Connect
+  (Spotify Premium needed), with no upload; choosing the iPhone as the
+  playback device on the PC hands the current Spotify song over the same way.
   Now Playing / Lock Screen / Control Center show the current track metadata
   and cover art for local files, Spotify on the iPhone and PC-owned playback,
   plus track info and controls for server songs, and Now Playing has the same

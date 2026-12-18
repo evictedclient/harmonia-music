@@ -42,13 +42,23 @@ window back instead of starting a second copy.
   bar and a **Sync** section in the Devices modal list your signed-in devices
   (this PC and your iPhone). Pick **Play from here** on the device that should
   play. The chosen device plays; the other device shows the shared track and
-  its controls send commands to it. Switching to the iPhone pauses Soloist;
-  switching back to this PC pauses the iPhone's own playback and returns to
-  your Soloist state.
+  its controls send commands to it. Switching to the iPhone pauses Soloist
+  and, if it was on a Spotify song, starts that same song in the official
+  Spotify app on the iPhone. Switching back to this PC pauses the iPhone's
+  own playback and returns to your Soloist state.
 - **Unsynced**: when you click **Unsync**, each device plays its own music.
-  This PC keeps playing through Soloist and the iPhone can play its own
-  local files or server songs at the same time. Remote commands and the live
-  visualiser relay are off while unsynced.
+  This PC keeps playing through Soloist and the iPhone can play Spotify songs
+  through the official Spotify app, or its own local and server songs, at the
+  same time. Remote commands and the live visualiser relay are off while
+  unsynced.
+- **Spotify songs on the iPhone**: tap any Spotify song, album, playlist or
+  artist on the iPhone when nothing is playing there. Harmonia starts it in
+  the official Spotify app on the iPhone through Spotify Connect (Spotify
+  Premium needed), with no upload and no PC. If Spotify has not listed the
+  iPhone yet, Harmonia opens the official Spotify app with the song and takes
+  control when you return. While synced with the PC as the chosen playback
+  device, tapping a song on the iPhone still plays it on the PC; choose
+  **Play from → This iPhone** or unsync to play on the phone.
 - **Harmonia library (server songs)**: on the iPhone open **Library →
   Harmonia library** (or **Devices → Harmonia library**). Tap **Upload songs**
   and pick MP3, M4A, WAV or FLAC files from Files. Each upload is saved on your
@@ -64,8 +74,9 @@ window back instead of starting a second copy.
   or unsynced. Local files still use live on-device FFT visuals; when the PC
   plays the shared session, its live visuals still mirror to the iPhone.
 - On the iPhone, if the PC is currently the chosen playback device, tapping
-  a local file or server song switches the playback device to this iPhone
-  first. If you are unsynced, tapping a song just plays it on this iPhone.
+  a Spotify song, local file or server song switches the playback device to
+  this iPhone first. If you are unsynced, tapping a song just plays it on
+  this iPhone.
 
 ### Finding music
 
@@ -250,11 +261,15 @@ in again.
 
 There are two ways to listen without the PC:
 
-1. **Spotify on this iPhone.** Pick the phone's official Spotify app under
-   Devices / Output in Harmonia. Harmonia transfers the Spotify session to
-   the official app (`PUT /me/player`) and then controls it with Spotify Web
-   API calls through your backend. This plays full tracks, needs Spotify
-   Premium, and works wherever the phone has internet.
+1. **Spotify on this iPhone.** Tap any Spotify song, album, playlist or
+   artist in Harmonia on the iPhone (or pick the official Spotify app under
+   Devices). Harmonia selects the official Spotify app on this iPhone as the
+   Connect device, starts playback there through Spotify Web API calls
+   (`PUT /me/player/play`), and then controls it through your backend. If
+   Spotify has not listed the iPhone yet, Harmonia opens the official Spotify
+   app with the item and adopts it when you come back. This plays full tracks,
+   needs Spotify Premium, works wherever the phone has internet, and needs no
+   upload.
 2. **Local files.** Import audio files you own (Files picker). Harmonia plays
    them with `AVAudioEngine`, supports queue, shuffle, repeat, seeking,
    background audio and lock-screen controls, and shows real FFT visuals
@@ -273,8 +288,10 @@ of pretending otherwise.
 
 Spotify Connect performs the handoff:
 
-- PC → phone: choose the iPhone's Spotify app in Devices and press **Move
-  playback here**; playback continues at the same position on the phone.
+- PC → phone: choose the iPhone under **Play from** on the PC (or pick the
+  iPhone's Spotify app in Devices and press **Move playback here**). If
+  Soloist is on a Spotify song, the PC pauses Soloist and asks the iPhone to
+  start that same song in the official Spotify app.
 - Phone → PC: choose **Harmonia on <PC>** (your Soloist device) in the
   phone's output list and hand off. Harmonia on the desktop picks up the new
   Soloist state from its local events.
