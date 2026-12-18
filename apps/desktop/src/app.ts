@@ -106,7 +106,7 @@ function snapshotShape(s: PlaybackSnapshot | null): string {
 
 export class App {
   bridge!: Bridge;
-  version = "0.2.5";
+  version = "0.2.6";
   auth!: AuthState;
   settings!: HarmoniaSettings;
   soloist!: SoloistStatus;
@@ -320,6 +320,12 @@ export class App {
         if (this.stageExpanded) updateStageOverlay(this);
         this.updateSourceBadges();
       }
+    });
+    await on<Record<string, never>>("window://shown", () => {
+      // Rust stopped local capture while the window was hidden; document.hidden
+      // does not change for a hidden Tauri window, so force a fresh sync.
+      this.visualizerActive = false;
+      this.syncVisualizers();
     });
     await on<{ level: "info" | "success" | "warn" | "error"; message: string }>("toast://message", (t) => {
       this.toast(t.level, t.message);

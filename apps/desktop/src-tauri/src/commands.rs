@@ -313,14 +313,14 @@ pub async fn open_external(url: String) -> Result<(), BridgeError> {
 // Playback routing
 // ---------------------------------------------------------------------------
 
-#[tauri::command(rename_all = "snake_case")]
-pub async fn player_command(
-    app: AppHandle,
-    state: Host<'_>,
+/// Route a validated player command to an explicit target, the current remote
+/// playback owner, or local Soloist. Shared by the `player_command` Tauri
+/// command and the tray's Play / Pause item.
+pub async fn dispatch_player_command(
+    state: &Arc<HostState>,
     command: PlayerCommand,
     target_device_id: Option<String>,
 ) -> Result<CommandOutcome, BridgeError> {
-    let state = host(&state);
     validate_player_command(&command)?;
     let local_id = state.local_device_id();
 
@@ -363,7 +363,6 @@ pub async fn player_command(
                 "Connect to your Harmonia backend to control another device.",
             ));
         }
-        let _ = app;
         return Ok(CommandOutcome {
             command_id: Some(command_id),
             routed_to: "remote".into(),
@@ -371,11 +370,19 @@ pub async fn player_command(
     }
 
     state.execute_local_command(&command).await?;
-    let _ = app;
     Ok(CommandOutcome {
         command_id: None,
         routed_to: "local".into(),
     })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn player_command(
+    state: Host<'_>,
+    command: PlayerCommand,
+    target_device_id: Option<String>,
+) -> Result<CommandOutcome, BridgeError> {
+    dispatch_player_command(&host(&state), command, target_device_id).await
 }
 
 // ---------------------------------------------------------------------------

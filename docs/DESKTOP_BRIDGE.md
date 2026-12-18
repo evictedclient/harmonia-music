@@ -143,6 +143,31 @@ interface ToastPayload {
 When a remote command is acknowledged (`command_ack`), emit
 `playback://command_ack` so the UI can reconcile/revert optimistic state.
 
+### Window and background behaviour
+
+- Closing the `main` window is intercepted (`CloseRequested` → `hide()`); the
+  process, Soloist child, sync WebSocket and tray icon keep running. Because
+  `document.hidden` does not change for a hidden Tauri window, the host also
+  calls `audio::set_local_active(false)` on hide; remote watchers keep capture
+  on via their own request flag.
+- Left-clicking the tray icon, choosing **Open Harmonia**, or launching
+  Harmonia again shows, unminimizes and focuses the window, then emits
+  `window://shown`. The UI treats that as a fresh visibility sync and asks for
+  local capture again only if a stage canvas is visible.
+- A Windows single-instance guard (`single_instance.rs`) uses a per-session
+  named mutex plus a named auto-reset event: a second launch signals the event
+  to show the running window and exits before Tauri, Soloist or the sync
+  WebSocket start.
+- The tray menu's **Play / Pause** calls the same `dispatch_player_command`
+  helper as `player_command` with no target: a `remote_command` when another
+  device owns playback, otherwise a local Soloist play/pause. On error it
+  shows the window and emits a normal warning toast so the message is visible.
+- **Quit Harmonia** calls `app.exit(0)`, which runs the existing
+  `RunEvent::Exit` cleanup (`soloist::stop` and `audio::shutdown`).
+- Hiding the window does not depend on the frontend: while hidden, a remote
+  iOS visualiser watcher still triggers capture through `visualizer_watch`
+  and frames relay over the sync WebSocket.
+
 ### Library & catalog behaviour
 
 - These commands call the backend REST API with the stored device access
@@ -186,6 +211,7 @@ Listen with `listen<T>(event, handler)` from `@tauri-apps/api/event`.
 | `sync://status` | `{ online: boolean, message: string | null }` | WS connect/disconnect/reconnect; UI may also rely on auth.changed/bootstrapping |
 | `visualizer://frame` | `SpectrumFrame` | ~30 fps only while active capture exists |
 | `audio://status` | `AudioStatus` | capture started/stopped/failed |
+| `window://shown` | `{}` | main window restored from tray/single-instance; UI re-runs its visibility sync so local capture resumes only when a stage canvas is visible |
 | `toast://message` | `ToastPayload` | background notices: "iPhone linked", Soloist expired, handoff complete, command failed, update installing/failed |
 | `history://changed` | `{}` | a track start was appended locally; UI refreshes history if visible |
 

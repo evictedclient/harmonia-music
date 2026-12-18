@@ -16,6 +16,14 @@ Harmonia has four moving parts on screen:
   button, shuffle, previous, play/pause, next, repeat, seek bar with local
   time interpolation, visualiser toggle, queue, volume and the device chip.
 
+Closing the window with **X** hides Harmonia to the system tray instead of
+quitting. Music keeps playing, the sync connection stays up, and your iPhone
+can still control playback and mirror the visualiser. Left-click the tray
+icon or choose **Open Harmonia** to bring the window back; the tray menu also
+has **Play / Pause** and **Quit Harmonia**. Quit stops Soloist and exits
+Harmonia. Launching Harmonia again while it is hidden brings the existing
+window back instead of starting a second copy.
+
 ### Finding music
 
 - **Search**: type in the top bar and press Enter, or use `/` or `Ctrl+K`.
@@ -88,8 +96,12 @@ Five modes:
 
 Five palettes: Lantern (gold/coral), Tidal (mint/blue), Orchid
 (violet/pink), Coral (coral/peach), Mono (shell/grey). You can tune
-**Sensitivity** (0.5–2.0), **Smoothing** (0–0.95) and **Mirror**. Settings are
-saved locally and synced to your other signed-in devices.
+**Sensitivity** (0.5–2.0), **Smoothing** (0–0.95) and **Mirror**.
+Sensitivity is boosted 3× in the desktop and iPhone renderers. Visuals follow
+the song rather than Soloist's volume: the shared analyser normalises
+loudness before drawing, so turning Soloist up or down keeps the bars moving
+by the same amount. Settings are saved locally and synced to your other
+signed-in devices.
 
 The source badge reads **Live from the song** while audible Soloist audio has
 arrived within the last 1.2 s, and returns to **Ambient** during silence. When

@@ -221,7 +221,8 @@ final class VisualizerEngine {
             particlesInitialized = true
         }
 
-        let sens = sensitivity.isFinite ? sensitivity : 1.0
+        // The shared sensitivity control is boosted 3x so small bands stay visible.
+        let sens = (sensitivity.isFinite ? sensitivity : 1.0) * 3.0
         let smooth = VisualMath.clamp(smoothing.isFinite ? smoothing : 0.72, 0, 0.95)
         let motion = reduceMotion ? 0.25 : 1.0
 

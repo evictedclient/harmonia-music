@@ -19,6 +19,19 @@ const MIN_BAND_HZ: f32 = 30.0;
 const MAX_BAND_HZ: f32 = 16_000.0;
 const MAX_ANALYSIS_HZ_RATIO: f32 = 0.45;
 
+// Loudness normalisation: gain each window toward a fixed RMS target before
+// the FFT and waveform, so the same song maps to the same bars at low or high
+// Soloist volume. Raw `rms` and `peak` stay unscaled for the UI silence gate.
+const AGC_TARGET_RMS: f32 = 0.10;
+const AGC_MIN_GAIN: f32 = 0.05;
+const AGC_MAX_GAIN: f32 = 400.0;
+// Signal gets louder (gain falls) / quieter (gain rises), per FFT window.
+const AGC_ATTACK: f32 = 0.35;
+const AGC_RELEASE: f32 = 0.18;
+// Digital near-silence: hold gain and feed zeros, so nothing is amplified.
+const AGC_GATE_RMS: f32 = 0.00006;
+const AGC_GATE_PEAK: f32 = 0.0002;
+
 // Display mapping: lift quiet detail above a small noise floor, then compress
 // with a power curve so both quiet and loud passages move visibly.
 const BAND_GAIN: f32 = 2.2;
@@ -127,6 +140,7 @@ pub struct Analyzer {
     peak: f32,
     energy: f32,
     last_beat: bool,
+    agc_gain: f32,
 }
 
 impl Analyzer {
@@ -163,6 +177,7 @@ impl Analyzer {
             peak: 0.0,
             energy: 0.0,
             last_beat: false,
+            agc_gain: 1.0,
         })
     }
 
@@ -187,6 +202,7 @@ impl Analyzer {
         self.rms = 0.0;
         self.peak = 0.0;
         self.energy = 0.0;
+        self.agc_gain = 1.0;
         self.low_avg = 0.0;
         self.samples_since_beat = u64::MAX / 4;
         self.last_beat = false;
@@ -308,11 +324,31 @@ impl Analyzer {
             let sample = self.ring[(self.ring_pos + i) % FFT_SIZE];
             sum_sq += sample * sample;
             peak = peak.max(sample.abs());
-            self.fft_buf[i] = Complex32::new(sample * self.window[i], 0.0);
         }
 
         self.rms = (sum_sq * inv_n).sqrt().clamp(0.0, 1.0);
         self.peak = peak.clamp(0.0, 1.0);
+
+        // Normalise each window to a fixed RMS target. Silence holds the gain
+        // and contributes zeros, so silence stays silent.
+        let active = self.rms >= AGC_GATE_RMS && self.peak >= AGC_GATE_PEAK;
+        let window_gain = if active {
+            let desired = (AGC_TARGET_RMS / self.rms).clamp(AGC_MIN_GAIN, AGC_MAX_GAIN);
+            let coefficient = if desired < self.agc_gain {
+                AGC_ATTACK
+            } else {
+                AGC_RELEASE
+            };
+            self.agc_gain += (desired - self.agc_gain) * coefficient;
+            self.agc_gain
+        } else {
+            0.0
+        };
+
+        for i in 0..FFT_SIZE {
+            let sample = (self.ring[(self.ring_pos + i) % FFT_SIZE] * window_gain).clamp(-1.0, 1.0);
+            self.fft_buf[i] = Complex32::new(sample * self.window[i], 0.0);
+        }
 
         self.fft.process_with_scratch(&mut self.fft_buf, &mut self.scratch);
 
@@ -365,11 +401,11 @@ impl Analyzer {
             self.samples_since_beat = 0;
         }
 
-        self.compute_waveform();
+        self.compute_waveform(window_gain);
     }
 
     /// Downsample the newest full window into `waveform_points` block averages.
-    fn compute_waveform(&mut self) {
+    fn compute_waveform(&mut self, gain: f32) {
         let points = self.config.waveform_points;
         for (i, slot) in self.waveform.iter_mut().enumerate() {
             let start = i * FFT_SIZE / points;
@@ -378,7 +414,7 @@ impl Analyzer {
             for n in start..end {
                 sum += self.ring[(self.ring_pos + n) % FFT_SIZE];
             }
-            let value = sum / (end - start) as f32;
+            let value = (sum / (end - start) as f32) * gain;
             *slot = if value.is_finite() {
                 value.clamp(-1.0, 1.0)
             } else {
@@ -490,12 +526,70 @@ mod tests {
         assert_eq!(frame.waveform.len(), 128);
         assert!(frame.waveform.iter().all(|v| (-1.0..=1.0).contains(v)));
         let max_abs = frame.waveform.iter().fold(0.0f32, |acc, v| acc.max(v.abs()));
-        assert!(max_abs > 0.2, "waveform looks flat: {max_abs}");
+        assert!(max_abs > 0.05, "waveform looks flat: {max_abs}");
 
-        // A constant +1 signal produces a flat +1 waveform.
+        // A constant +1 signal levels out at the normalisation target.
         let mut constant = Analyzer::new(AnalyzerConfig::default()).unwrap();
-        let frame = feed(&mut constant, &vec![1.0f32; FFT_SIZE * 3], SR, FFT_SIZE);
-        assert!(frame.waveform.iter().all(|v| (*v - 1.0).abs() < 1e-4));
+        let frame = feed(&mut constant, &vec![1.0f32; FFT_SIZE * 60], SR, FFT_SIZE);
+        assert!(frame
+            .waveform
+            .iter()
+            .all(|v| (*v - AGC_TARGET_RMS).abs() < 0.01));
+    }
+
+    #[test]
+    fn quiet_and_loud_playback_produce_the_same_bars() {
+        let mut quiet = Analyzer::new(AnalyzerConfig::default()).unwrap();
+        let mut loud = Analyzer::new(AnalyzerConfig::default()).unwrap();
+        let quiet_samples = sine(440.0, 0.008, SR, FFT_SIZE * 60, 0.0);
+        let loud_samples = sine(440.0, 0.8, SR, FFT_SIZE * 60, 0.0);
+        let mut qf = quiet.process(&[], SR);
+        let mut lf = loud.process(&[], SR);
+        for (q, l) in quiet_samples.chunks(FFT_SIZE).zip(loud_samples.chunks(FFT_SIZE)) {
+            qf = quiet.process(q, SR);
+            lf = loud.process(l, SR);
+        }
+        // Raw levels still show the 100x input difference.
+        assert!(qf.peak > 0.005 && qf.peak < 0.02, "quiet peak {}", qf.peak);
+        assert!(lf.peak > 0.7, "loud peak {}", lf.peak);
+        // Bands, energy and waveform converge to the same picture.
+        let band_diff = qf
+            .bands
+            .iter()
+            .zip(&lf.bands)
+            .fold(0.0f32, |acc, (a, b)| acc.max((a - b).abs()));
+        assert!(band_diff < 0.005, "bands differ at different volumes: {band_diff}");
+        let wave_diff = qf
+            .waveform
+            .iter()
+            .zip(&lf.waveform)
+            .fold(0.0f32, |acc, (a, b)| acc.max((a - b).abs()));
+        assert!(wave_diff < 0.005, "waveform differs at different volumes: {wave_diff}");
+        assert!((qf.energy - lf.energy).abs() < 0.005);
+    }
+
+    #[test]
+    fn very_quiet_playback_still_drives_bars() {
+        let mut analyzer = Analyzer::new(AnalyzerConfig::default()).unwrap();
+        let samples = sine(440.0, 0.0015, SR, FFT_SIZE * 60, 0.0);
+        let frame = feed(&mut analyzer, &samples, SR, FFT_SIZE);
+        assert!(frame.peak < 0.003 && frame.peak > 0.0005);
+        assert!(frame.bands[peak_band(&frame)] > 0.3, "bands={:?}", frame.bands);
+        assert!(frame.energy > 0.05, "energy {}", frame.energy);
+        let max_wave = frame.waveform.iter().fold(0.0f32, |acc, v| acc.max(v.abs()));
+        assert!(max_wave > 0.08, "waveform too quiet: {max_wave}");
+    }
+
+    #[test]
+    fn below_gate_noise_stays_silent() {
+        let mut analyzer = Analyzer::new(AnalyzerConfig::default()).unwrap();
+        let samples = sine(440.0, 0.0001, SR, FFT_SIZE * 30, 0.0);
+        let frame = feed(&mut analyzer, &samples, SR, FFT_SIZE);
+        assert!(frame.peak > 0.0 && frame.peak < 0.0002);
+        assert!(frame.bands.iter().all(|v| *v == 0.0), "{:?}", frame.bands);
+        assert!(frame.waveform.iter().all(|v| *v == 0.0));
+        assert_eq!(frame.energy, 0.0);
+        assert!(!frame.beat);
     }
 
     #[test]
@@ -595,44 +689,28 @@ mod tests {
     }
 
     #[test]
-    fn chunking_does_not_change_the_spectrum() {
-        let samples = sine(330.0, 0.5, SR, FFT_SIZE * 6, 0.0);
+    fn chunking_does_not_change_waveform_or_levels() {
+        let samples = sine(330.0, 0.5, SR, FFT_SIZE * 40, 0.0);
         let mut a = Analyzer::new(AnalyzerConfig::default()).unwrap();
         let mut b = Analyzer::new(AnalyzerConfig::default()).unwrap();
-        // Feed identical aligned windows; chunk sizes that divide FFT_SIZE
-        // produce the same analysis points.
-        let mut last_a = None;
-        for chunk in samples.chunks(1024) {
-            last_a = Some(a.process(chunk, SR));
+        // Long enough for both gain histories to settle on the same RMS target.
+        let mut frame_a = a.process(&[], SR);
+        for chunk in samples.chunks(512) {
+            frame_a = a.process(chunk, SR);
         }
-        let mut last_b = None;
+        let mut frame_b = b.process(&[], SR);
         for chunk in samples.chunks(2048) {
-            last_b = Some(b.process(chunk, SR));
-        }
-        // The final window differs (1024 vs 2048 calls), so compare the
-        // spectrum on a common prefix instead.
-        let mut a2 = Analyzer::new(AnalyzerConfig::default()).unwrap();
-        let mut b2 = Analyzer::new(AnalyzerConfig::default()).unwrap();
-        let prefix = &samples[..FFT_SIZE * 4];
-        let mut frame_a = a2.process(&[], SR);
-        for chunk in prefix.chunks(512) {
-            frame_a = a2.process(chunk, SR);
-        }
-        let mut frame_b = b2.process(&[], SR);
-        for chunk in prefix.chunks(2048) {
-            frame_b = b2.process(chunk, SR);
+            frame_b = b.process(chunk, SR);
         }
         assert_eq!(frame_a.bands.len(), frame_b.bands.len());
-        assert!(last_a.is_some() && last_b.is_some());
-        // Both analysers have seen the same last 2048 samples; band state
-        // histories differ, so verify the raw window representation matches
-        // through the waveform and peak values.
+        // Both analysers have seen the same last 2048 samples and settled gain,
+        // so verify the raw and normalised window representations match.
         let wf_max = frame_a
             .waveform
             .iter()
             .zip(&frame_b.waveform)
             .fold(0.0f32, |acc, (x, y)| acc.max((x - y).abs()));
-        assert!(wf_max < 1e-5, "waveform mismatch: {wf_max}");
+        assert!(wf_max < 1e-3, "waveform mismatch: {wf_max}");
         assert!((frame_a.peak - frame_b.peak).abs() < 1e-4);
         assert!((frame_a.rms - frame_b.rms).abs() < 1e-3);
     }

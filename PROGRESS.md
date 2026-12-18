@@ -2,6 +2,70 @@
 
 Updated: 2026-12-18
 
+## Release v0.2.6
+
+- `harmonia-audio` now normalises
+  loudness before analysis so the same song maps to the same bars at any
+  Soloist volume. Each window is gained toward a fixed RMS target of 0.10
+  (gain clamped 0.05–400, attack 0.35 / release 0.18 per FFT window); raw
+  `rms`/`peak` stay unscaled for the UI silence gate, and near-silence below
+  RMS 0.00006 or peak 0.0002 holds gain and feeds zeros. Bands, waveform,
+  energy and beat all use the normalised window, so desktop visuals and the
+  iPhone relay match. Desktop `visualizer.ts` and iOS `VisualizerView.swift`
+  multiply the synced sensitivity setting (range unchanged 0.5–2.0) by 3.
+- Desktop host: enabled Tauri's `tray-icon` feature, added `tray.rs`, and set a
+  tray icon with `Open Harmonia`, `Play / Pause` and `Quit Harmonia`; a left
+  click restores the window. Closing the main window prevents close and calls
+  `window.hide()`, then stops local capture (`audio::set_local_active(false)`)
+  while remote watchers keep capture alive through their own flag. Restoring
+  the window emits `window://shown`; the UI forces a fresh visibility sync and
+  restarts local capture only if a stage canvas is visible. Soloist and the
+  sync WebSocket keep running while hidden. Tray Play / Pause uses the shared
+  `commands::dispatch_player_command` helper (remote owner over the sync
+  WebSocket or local Soloist); on error it shows the window before emitting a
+  warning toast. Quit calls `app.exit(0)` so the existing `RunEvent::Exit`
+  cleanup stops Soloist and audio capture.
+- Added a Windows single-instance guard (`single_instance.rs`, using existing
+  `windows` crate features `Win32_Security` and `Win32_System_Threading`, no
+  lockfile change): a per-session named mutex plus a named auto-reset event.
+  A later launch signals the event, asks the running app to restore its window
+  and exits before Tauri, Soloist or the sync WebSocket start.
+- Checks: `cargo test -p harmonia-audio --locked` passed 20 tests (added
+  quiet 0.008 vs loud 0.8 playback producing the same bands/waveform/energy,
+  very quiet 0.0015 playback still driving bars, below-gate noise staying
+  silent; chord/tone tests and the simplified warmed-up chunking check updated
+  for the RMS target), `cargo check -p harmonia-desktop --locked` passed with no
+  warnings, desktop `npm run build` passed and the debug Tauri build
+  (`npm run tauri build -- --debug --no-bundle`) passed.
+- Live debug-app checks (Windows 11, live backend and Soloist, WebView2 CDP):
+  playing `Gët Busy` on Soloist volume 80 vs 15 gave raw capture peaks
+  0.2360/0.2397 vs 0.0062/0.0056 (about 40×) while normalised `max_energy`
+  stayed 0.1587–0.2497 across both volumes; the stage badge stayed `Live from
+  the song` and the console was clean. After the tray/single-instance changes
+  (app pid 14068, Soloist tree root 9800, child 6092, main HWND 262640):
+  before close the badge was `Live from the song` at 1:51; closing with
+  WM_CLOSE hid the window (`IsWindowVisible` false; log `main window hidden to
+  tray`), the badge returned to `Ambient` (local capture stopped; UI
+  `document.hidden` still false), the app and Soloist stayed alive, the UI
+  stayed `Synced`, and playback continued (1:54, then 2:12 after restore; an
+  external process-loopback capture of Soloist measured `max_peak` 0.0126,
+  `max_energy` 0.1716 while the window was hidden). Launching a second debug
+  instance exited 0 in 295 ms with log `another Harmonia instance is running;
+  asked it to show its window`; the first HWND became visible again, only one
+  app process and one Soloist tree existed, the badge returned to `Live from
+  the song`, sync stayed true and the console was clean. Tray icon setup
+  succeeded; the tray click actions (Open Harmonia, Play / Pause, Quit
+  Harmonia) were not clicked live because the desktop was in use, and the
+  tray Quit cleanup path was not exercised live (test processes were
+  force-stopped afterwards with none left). The iOS Swift sensitivity change
+  was not compiled locally; the v0.2.6 release workflow builds it.
+- Version bumped to 0.2.6 across Cargo workspace/lockfile, desktop
+  package/lockfile, `tauri.conf.json`, UI defaults/fixtures, iOS
+  `project.yml` (build 8) and the iOS version fallback. Post-bump checks:
+  `cargo test -p harmonia-audio --locked` (20 passed),
+  `cargo check --locked -p harmonia-desktop -p harmonia-backend`, desktop
+  `npm run build` and the production fixture-leak check passed.
+
 ## Release v0.2.5
 
 - The Windows visualiser now captures only Soloist's audio. `harmonia-audio`

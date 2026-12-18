@@ -412,6 +412,7 @@ export const HARMONIA_EVENTS = [
   "sync://status",
   "visualizer://frame",
   "audio://status",
+  "window://shown",
   "toast://message",
   "history://changed",
 ] as const;

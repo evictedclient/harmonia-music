@@ -33,7 +33,8 @@ pub enum VisualizerPalette {
 pub struct VisualizerSettings {
     pub mode: VisualizerMode,
     pub palette: VisualizerPalette,
-    /// 0.5..=2.0 multiplier applied to the analyser output.
+    /// 0.5..=2.0 multiplier applied to the analyser output; the desktop and
+    /// iPhone renderers boost it by 3x.
     pub sensitivity: f32,
     /// 0.0..=0.95 temporal smoothing (higher is calmer).
     pub smoothing: f32,

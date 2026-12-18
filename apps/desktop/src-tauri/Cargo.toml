@@ -10,7 +10,7 @@ description = "Harmonia Windows desktop host: Tauri 2 shell, Soloist manager, sy
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-updater = "2"
 harmonia-protocol.workspace = true
 harmonia-spotify.workspace = true
@@ -35,6 +35,8 @@ windows = { version = "0.58", features = [
     "Foundation",
     "Media",
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_Threading",
     "Win32_System_WinRT",
 ] }

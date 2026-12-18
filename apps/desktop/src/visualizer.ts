@@ -239,9 +239,10 @@ export class VisualizerEngine {
       this.energy += (0.06 - this.energy) * Math.min(1, dt * 1.5);
     }
     const targetBands = new Array<number>(BAND_COUNT).fill(0);
+    const sensitivity = (Number.isFinite(this.config.sensitivity) ? this.config.sensitivity : 1) * 3;
     if (live && this.frame) {
       for (let i = 0; i < BAND_COUNT; i++) {
-        const v = (this.frame.bands[i] ?? 0) * this.config.sensitivity;
+        const v = (this.frame.bands[i] ?? 0) * sensitivity;
         targetBands[i] = Math.max(0, Math.min(1, v));
       }
     } else {
@@ -280,7 +281,7 @@ export class VisualizerEngine {
       for (let i = 0; i < WAVE_COUNT; i++) {
         let goal = 0;
         if (live && this.frame) {
-          goal = (this.frame.waveform[i] ?? 0) * this.config.sensitivity;
+          goal = (this.frame.waveform[i] ?? 0) * sensitivity;
         } else {
           const x = i / (WAVE_COUNT - 1);
           goal = 0.12 * Math.sin(x * 9 + t * 0.7) + 0.06 * Math.sin(x * 21 - t * 0.45);

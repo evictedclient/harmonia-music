@@ -7,13 +7,15 @@ mod commands;
 mod config;
 mod error;
 mod media_session;
+mod single_instance;
 mod soloist;
 mod state;
+mod tray;
 mod updater;
 
 use state::HostState;
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Manager, WindowEvent};
 
 fn main() {
     tracing_subscriber::fmt()
@@ -24,14 +26,41 @@ fn main() {
         .with_target(false)
         .init();
 
+    let instance = single_instance::acquire();
+    if matches!(&instance, single_instance::Acquired::Secondary) {
+        if single_instance::notify_existing() {
+            tracing::debug!("another Harmonia instance is running; asked it to show its window");
+        }
+        return;
+    }
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    // Keep Harmonia, Soloist and the sync connection alive in
+                    // the tray. Quit from the tray menu exits the app.
+                    api.prevent_close();
+                    let _ = window.hide();
+                    // document.hidden does not change for a hidden Tauri
+                    // window, so stop local capture here; remote watchers
+                    // keep capture alive through their own request flag.
+                    if let Some(state) = window.app_handle().try_state::<Arc<HostState>>() {
+                        let state = state.inner().clone();
+                        crate::audio::set_local_active(&state, window.app_handle(), false);
+                    }
+                    tracing::debug!("main window hidden to tray");
+                }
+            }
+        })
         .setup(|app| {
             let handle = app.handle().clone();
             let state = HostState::load(&handle).map_err(|e| -> Box<dyn std::error::Error> {
                 Box::new(std::io::Error::new(std::io::ErrorKind::Other, e))
             })?;
             app.manage(state.clone());
+            tray::setup(&handle, state.clone())?;
 
             let signed_in = state
                 .auth
@@ -90,6 +119,14 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Harmonia");
+
+    if let single_instance::Acquired::Primary(listener) = instance {
+        let handle = app.handle().clone();
+        listener.listen(move || {
+            let target = handle.clone();
+            let _ = handle.run_on_main_thread(move || tray::show_main_window(&target));
+        });
+    }
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {

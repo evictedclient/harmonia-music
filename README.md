@@ -32,8 +32,13 @@ the system design.
 ## Downloads
 
 Latest release: <https://github.com/evictedclient/harmonia-music/releases/latest>
-(`v0.2.5`; the v0.2.4 → v0.2.5 desktop auto-update was verified live on
-Windows). `v0.2.5` makes the Windows visualiser capture only Soloist's audio
+(`v0.2.6`). `v0.2.6` multiplies visualiser sensitivity by 3 on desktop and
+iPhone and normalises loudness so bars move the same at any Soloist volume.
+Closing the window now hides Harmonia to the tray while Soloist, playback and
+phone sync keep running; local visual capture pauses while hidden, a tray menu
+offers Open Harmonia, Play / Pause and Quit Harmonia, and launching Harmonia
+again restores the existing window instead of starting a second copy.
+`v0.2.5` makes the Windows visualiser capture only Soloist's audio
 with WASAPI process loopback (Windows 11 / build 20348 or newer), shows `Live
 from the song` while the song is audible, returns to `Ambient` after 1.2 s of
 silence, and shows `Visuals paused` with `Visuals start when Soloist is

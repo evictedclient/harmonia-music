@@ -68,6 +68,15 @@ Visualiser palettes (3 stops each):
 - Spacing scale: 4, 8, 12, 16, 24, 32, 48, 64, 80. Radii: cover art 6 px,
   stage viewport 22 px, controls 999 px or 10 px; no card grid.
 
+**Background behaviour.** Closing the window hides it to the system tray;
+Harmonia, Soloist and the sync connection keep running so playback, phone
+remote control and visualiser relay continue. Local loopback capture pauses
+while the window is hidden unless a phone watcher is active, and restarts
+when the window returns. Left-clicking the tray icon (or launching Harmonia
+again) restores the existing window; its menu has Open Harmonia, Play / Pause
+and Quit Harmonia. Quit uses the normal app exit path, which stops Soloist and
+audio capture.
+
 **The memorable element — the Resonance stage.** The visualiser is not a
 widget in a card. It is the living surface of the Now Playing panel: a tall
 "porthole" with a deep marine gradient, the album sleeve floating in front of
@@ -195,6 +204,12 @@ window and the art, title and controls sit over a quiet lower gradient.
   target values every animation frame; decay handled in shader logic
   (renderer): `value += (target - value) * (1 - smoothing*0.92)`. Beat triggers
   a decaying pulse value.
+- Loudness normalisation happens in the Rust analyser before the FFT and
+  waveform: each non-silent window is gained toward a fixed RMS target
+  (clamped, with a near-silence gate); raw `rms`/`peak` stay unscaled for the
+  live threshold. Desktop and iPhone renderers both scale the synced
+  sensitivity setting by 3×, so bars move by the same amount at any Soloist
+  volume and mirror the same frame on the phone.
 - Modes: `spectrum`, `bloom`, `ribbon`, `drift`, `horizon` as described above.
 - Palettes: five listed above. Render on `CanvasRenderingContext2D` with DPR
   capped at 2, capped particle counts (area based), no shadowBlur cascades on
