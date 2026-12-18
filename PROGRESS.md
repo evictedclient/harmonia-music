@@ -78,8 +78,10 @@ Updated: 2026-12-18
   errors.
 - iOS checks: the Windows PC has no Swift or Xcode toolchain, so the Swift
   changes were not compiled locally; the manual macOS `iOS unsigned IPA`
-  workflow is used to check the build (result recorded in the vault dev log),
-  and the new iOS flows were not run on a phone or simulator.
+  workflow on commit `f3355c3` passed (run `50385365259`: Rust iOS library,
+  XcodeGen project, unsigned app build and IPA package), and the main CI run
+  `50385349734` passed (Rust tests, desktop UI build, Windows desktop check).
+  The new iOS flows were not run on a phone or simulator.
 - Audit pass: `pick_best` no longer lets candidates with no duration outrank
   a close-duration match when the track duration is known (covered in the
   existing unit test); `not_found` results are no longer cached and show Try
