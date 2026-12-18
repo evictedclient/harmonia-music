@@ -59,6 +59,47 @@ Updated: 2026-12-18
 - Version bumped to 0.3.0 across Cargo workspace/lockfile, desktop
   package/lockfile, `tauri.conf.json`, UI version/fixtures, iOS `project.yml`
   (build 10) and the iOS version fallback.
+- Checks: `cargo test --locked -p harmonia-backend` passed 18 unit tests (incl.
+  range parser and quantiser), 16 integration tests and the 2 new
+  `library_sync` tests (WAV upload -> baked frames -> Range 200/206/416 ->
+  account isolation -> delete; sync mode, chosen device gating, unsynced
+  remote-command refusal, live-relay gating and re-enable reset);
+  `cargo test --locked -p harmonia-protocol -p harmonia-core -p harmonia-audio
+  -p harmonia-ffi` passed (7+14 audio tests plus protocol/core/ffi suites);
+  `cargo check --locked -p harmonia-desktop -p harmonia-backend` passed with no
+  warnings; desktop `npm run build` (`tsc --noEmit && vite build`) passed;
+  `cargo test --locked -p harmonia-desktop` passed all 11 tests. The manual
+  macOS `iOS unsigned IPA` workflow on commit `8b4813c` passed (run
+  `50402773580`: Rust iOS library, XcodeGen, Swift app build, IPA package), so
+  the new Swift files compile; they were not run on a phone or simulator.
+- Published as a normal release on 2026-12-18: tag `v0.3.0` on `main` commit
+  `8b4813c`, <https://github.com/evictedclient/harmonia-music/releases/tag/v0.3.0>.
+  `/releases/latest` resolves to `v0.3.0`; the release notes describe the
+  v0.3.0 changes. Runs on `8b4813c` all passed: Windows `50403154730`, iOS
+  `50403154850`, backend tag `50403154788`, main CI `50402762334`, main
+  backend `50402762432`. The iOS tag run attached
+  `Harmonia-0.3.0-unsigned.ipa` (2,729,043 bytes SHA-256 `e99e959a…7a8104`;
+  `Info.plist` 0.3.0 build 10, zip test clean). All six assets are present and
+  return 200: installer 5,215,173 bytes SHA-256 `5ef466af…64bd4f`, `.sig` 436
+  bytes, `latest.json` 904 bytes (version 0.3.0, URL and signature match the
+  uploaded `.sig`), portable zip 7,825,894 bytes and `Harmonia.exe`
+  21,605,888 bytes. The backend tag run built the multi-arch 0.3.0 image.
+- Live backend 0.3.0 on the Oracle Cloud VM: server clone pulled to `main`
+  `8b4813c`, `.env` backed up to
+  `~/harmonia-backups/harmonia-env-20261218-pre-0.3.0.bak` (mode 600),
+  `HARMONIA_IMAGE_TAG=0.3.0`, backend container recreated healthy
+  (`ghcr.io/evictedclient/harmonia-music-backend:0.3.0`). Public checks:
+  `/healthz` 200 `{"status":"ok","version":"0.3.0"}`, `/v1/meta` reports
+  0.3.0 / protocol 1 / `spotify_configured: true`, `/device` 400, HTTP→HTTPS
+  308, `/v1/library/tracks` and `PUT /v1/sync/mode` return 401 without a
+  token, existing sites `hexiumtrades.pp.ua` 200 and `octanetrades.pp.ua` 302,
+  container healthy. Authenticated upload/sync calls were not run on the live
+  server (covered by local integration tests).
+- Not tested live: the new desktop sync controls, device picker and
+  phone-owned playback in a running Tauri window (and the live v0.2.7 →
+  v0.3.0 desktop auto-update); uploading/playing server songs, baked visuals,
+  sync toggle and playback-device choice on a physical iPhone or simulator;
+  an actual MP3/M4A/FLAC upload (the automated test covers WAV baking).
 
 ## Release v0.2.7 — custom window frame, stage cover, lyrics, media cover, iOS parity
 
@@ -714,6 +755,10 @@ Updated: 2026-12-18
       lyrics on desktop and iPhone Now Playing, Windows SMTC cover art, iPhone
       Now Playing artwork/commands for every route, iOS build 9, release
       assets verified.
+- [x] 0.3.0: device Sync/Unsync button on desktop and iPhone, playback-device
+      choice while synced, independent playback while unsynced, server song
+      library with upload/stream/delete, baked server visualizer frames on
+      iPhone, iOS build 10, release assets verified, backend 0.3.0 live.
 
 ## Verified
 
@@ -787,6 +832,12 @@ Updated: 2026-12-18
   `Info.plist` 0.2.7 build 9, `latest.json` version/signature match, runs
   Windows `50391222639`, iOS `50391222612`, backend tag `50391222526`, main
   CI `50391216513`, main backend `50391216426` all passed.
+- v0.3.0 release verified: six assets on tag `8b4813c` all return 200, IPA
+  `Info.plist` 0.3.0 build 10, `latest.json` version/signature match, runs
+  Windows `50403154730`, iOS `50403154850`, backend tag `50403154788`, main
+  CI `50402762334`, main backend `50402762432` all passed; backend 0.3.0 live
+  healthy at `/healthz` and `/v1/meta` with the new endpoints returning 401
+  without a token.
 - Local Windows debug/release builds and a WASAPI loopback capture smoke test
   were run earlier; see `docs/SETUP.md`.
 
@@ -822,6 +873,12 @@ Updated: 2026-12-18
   phone or simulator; the native title bar, live LRCLIB lyrics, the SMTC
   cover in the Windows media overlay and the iPhone Lock Screen
   art/commands/lyrics card still need live or device checks.
+- v0.3.0 was not auto-update-tested live on Windows and was not run on a
+  phone or simulator; the desktop sync toggle/device picker, phone-owned
+  playback controlled from the PC, iPhone server-library upload/playback,
+  baked visualizer playback and sync toggle/device choice still need live or
+  device checks. Upload decoding in the automated test uses WAV; MP3, M4A and
+  FLAC uploads were not exercised by a sample file.
 - Playlist/library mutations against a live Spotify account.
 
 ## Known limits
