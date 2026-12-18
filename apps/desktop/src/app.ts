@@ -108,7 +108,7 @@ function snapshotShape(s: PlaybackSnapshot | null): string {
 
 export class App {
   bridge!: Bridge;
-  version = "0.3.1";
+  version = "0.3.2";
   auth!: AuthState;
   settings!: HarmoniaSettings;
   soloist!: SoloistStatus;
@@ -303,7 +303,19 @@ export class App {
     });
     await on<PlaybackSnapshot>("playback://snapshot", (snapshot) => this.applySnapshot(snapshot, false));
     await on<CommandAckPayload>("playback://command_ack", (ack) => {
-      if (!ack.ok) this.toast("error", ack.error ?? "The device did not accept that command.");
+      if (!ack.ok) {
+        const text =
+          ack.error === "target_offline"
+            ? "That device is offline."
+            : ack.error === "command_timeout"
+              ? "That device did not respond."
+              : ack.error === "not_playing"
+                ? "That device has nothing playing. Start a song on it first."
+                : ack.error === "sync_disabled"
+                  ? "Devices are unsynced. Sync them to control music on another device."
+                  : ack.error ?? "The device did not accept that command.";
+        this.toast("error", text);
+      }
     });
     await on<DeviceSummary[]>("devices://changed", (devices) => {
       this.devices = devices;

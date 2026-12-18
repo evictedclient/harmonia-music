@@ -67,6 +67,7 @@ final class AppModel: ObservableObject {
     @Published var serverLibraryLoading: Bool = false
     @Published var serverLibraryError: String? = nil
     @Published var bakedVisualizerReady: Bool = false
+    @Published var bakedVisualizerFailed: Bool = false
 
     private var cancellables = Set<AnyCancellable>()
     private var settingsUpdatedAt: Int64 = 0
@@ -871,6 +872,7 @@ final class AppModel: ObservableObject {
         case "target_offline": return "That device is offline."
         case "command_timeout": return "The device did not respond."
         case "bad_request": return "The device rejected the command."
+        case "not_playing": return "That device has nothing playing. Start a song on it first."
         case "sync_disabled": return "Devices are unsynced. Sync them to control music on another device."
         default: return error
         }
@@ -1096,16 +1098,21 @@ final class AppModel: ObservableObject {
 
     private func ensureBakedVisualizer(for trackId: String) {
         if bakedVisualizers[trackId] != nil {
+            bakedVisualizerFailed = false
             if libraryPlayer.currentTrack?.id == trackId { bakedVisualizerReady = true }
             refreshBakedVisualizerLoop()
             return
         }
         bakedVisualizerReady = false
+        bakedVisualizerFailed = false
         Task { [weak self] in
             guard let self else { return }
             do {
                 let data = try await self.api.libraryVisualizer(trackId: trackId)
-                guard let parsed = BakedVisualizerData.parse(data) else { return }
+                guard let parsed = BakedVisualizerData.parse(data) else {
+                    if self.libraryPlayer.currentTrack?.id == trackId { self.bakedVisualizerFailed = true }
+                    return
+                }
                 if self.bakedVisualizers[trackId] == nil {
                     if self.bakedVisualizers.count >= 2, let oldest = self.bakedOrder.first {
                         self.bakedVisualizers.removeValue(forKey: oldest)
@@ -1120,6 +1127,7 @@ final class AppModel: ObservableObject {
                 }
             } catch {
                 // Visuals stay ambient when baked data is unavailable.
+                if self.libraryPlayer.currentTrack?.id == trackId { self.bakedVisualizerFailed = true }
             }
         }
     }
@@ -1128,6 +1136,7 @@ final class AppModel: ObservableObject {
         bakedLoopTask?.cancel()
         bakedLoopTask = nil
         bakedVisualizerReady = false
+        bakedVisualizerFailed = false
     }
 
     private func refreshBakedVisualizerLoop() {
@@ -1184,6 +1193,10 @@ final class AppModel: ObservableObject {
 
     private func handleLibraryPlayerChange() {
         guard let myId = myDeviceId else { return }
+        if let error = libraryPlayer.errorMessage {
+            libraryPlayer.errorMessage = nil
+            showToast(error, level: .warn)
+        }
         if libraryPlayer.isActive {
             guard let snapshot = libraryPlayer.makeSnapshot(ownerId: myId, ownerName: myDeviceName) else { return }
             playback = snapshot

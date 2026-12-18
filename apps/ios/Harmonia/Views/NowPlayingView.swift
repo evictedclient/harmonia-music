@@ -581,7 +581,7 @@ private struct NowPlayingSourceBadge: View {
         if localLive { return "Live FFT · local file" }
         if libraryLive { return "Baked visuals · Harmonia library" }
         if remoteLive { return "Live from \(model.ownerLabel)" }
-        if model.libraryPlayer.isActive { return model.bakedVisualizerReady ? "Baked visuals" : "Loading baked visuals…" }
+        if model.libraryPlayer.isActive { return model.bakedVisualizerReady ? "Baked visuals" : model.bakedVisualizerFailed ? "Ambient visual" : "Loading baked visuals…" }
         if model.isRemoteOwner { return "Waiting for PC visuals" }
         return "Ambient visual"
     }
@@ -611,7 +611,7 @@ private struct NowPlayingVisualizerControls: View {
         if localLive { return "Live FFT · local file" }
         if libraryLive { return "Baked visuals · Harmonia library" }
         if remoteLive { return "Live from \(model.ownerLabel)" }
-        if model.libraryPlayer.isActive { return model.bakedVisualizerReady ? "Baked visuals" : "Loading baked visuals…" }
+        if model.libraryPlayer.isActive { return model.bakedVisualizerReady ? "Baked visuals" : model.bakedVisualizerFailed ? "Ambient visual" : "Loading baked visuals…" }
         if model.isRemoteOwner { return "Waiting for PC visuals" }
         return "Ambient visual"
     }

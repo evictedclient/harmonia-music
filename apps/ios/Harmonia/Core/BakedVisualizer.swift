@@ -16,76 +16,79 @@ struct BakedVisualFrame: Equatable {
 /// u8 (64), waveform u8 (128), frame_count u32, duration_ms u32, sample_rate
 /// u32. Each frame is 196 bytes: 64 bands u8 (0..255), 128 waveform i8
 /// (-127..127), rms u8, peak u8, energy u8, flags u8 (bit 0 = beat).
+///
+/// The raw payload is kept once and frames are decoded on demand, so a long
+/// song does not hold tens of thousands of pre-decoded frame arrays in memory.
 struct BakedVisualizerData: Equatable {
     let fps: Int
     let durationMs: Int
     let sampleRate: UInt32
-    private let frames: [BakedVisualFrame]
+    private let data: Data
+    private let frameTotal: Int
 
-    var frameCount: Int { frames.count }
+    static let headerSize = 20
+    static let bandCount = 64
+    static let waveCount = 128
+    static let stride = bandCount + waveCount + 4
+
+    var frameCount: Int { frameTotal }
 
     static func parse(_ data: Data) -> BakedVisualizerData? {
-        let headerSize = 20
         guard data.count >= headerSize else { return nil }
-        let bytes = [UInt8](data)
-        guard bytes[0] == 0x48, bytes[1] == 0x4D, bytes[2] == 0x4C, bytes[3] == 0x56 else { return nil }
-        guard bytes[4] == 1 else { return nil }
-        let fps = Int(bytes[5])
-        let bandCount = Int(bytes[6])
-        let waveCount = Int(bytes[7])
-        guard fps > 0, fps <= 60, bandCount == 64, waveCount == 128 else { return nil }
-        let frameCount = Int(u32(bytes, 8))
-        let durationMs = Int(u32(bytes, 12))
-        let sampleRate = u32(bytes, 16)
-        let stride = bandCount + waveCount + 4
+        let start = data.startIndex
+        guard data[start] == 0x48, data[start + 1] == 0x4D,
+              data[start + 2] == 0x4C, data[start + 3] == 0x56 else { return nil }
+        guard data[start + 4] == 1 else { return nil }
+        let fps = Int(data[start + 5])
+        let bandCount = Int(data[start + 6])
+        let waveCount = Int(data[start + 7])
+        guard fps > 0, fps <= 60, bandCount == Self.bandCount, waveCount == Self.waveCount else { return nil }
+        let frameCount = Int(u32(data, start + 8))
+        let durationMs = Int(u32(data, start + 12))
+        let sampleRate = u32(data, start + 16)
         guard frameCount > 0, frameCount <= 200_000,
               data.count == headerSize + frameCount * stride else { return nil }
-        let raw = [UInt8](data.subdata(in: headerSize..<data.count))
-        var decoded: [BakedVisualFrame] = []
-        decoded.reserveCapacity(frameCount)
-        var offset = 0
-        for _ in 0..<frameCount {
-            var bands = [Float](repeating: 0, count: bandCount)
-            for i in 0..<bandCount {
-                bands[i] = Float(raw[offset + i]) / 255.0
-            }
-            let waveStart = offset + bandCount
-            var waveform = [Float](repeating: 0, count: waveCount)
-            for i in 0..<waveCount {
-                waveform[i] = Float(Int8(bitPattern: raw[waveStart + i])) / 127.0
-            }
-            let levelStart = waveStart + waveCount
-            let rms = Float(raw[levelStart]) / 255.0
-            let peak = Float(raw[levelStart + 1]) / 255.0
-            let energy = Float(raw[levelStart + 2]) / 255.0
-            let beat = (raw[levelStart + 3] & 1) != 0
-            decoded.append(BakedVisualFrame(
-                bands: bands,
-                waveform: waveform,
-                rms: rms,
-                peak: peak,
-                energy: energy,
-                beat: beat
-            ))
-            offset += stride
-        }
-        return BakedVisualizerData(fps: fps, durationMs: durationMs, sampleRate: sampleRate, frames: decoded)
+        return BakedVisualizerData(
+            fps: fps,
+            durationMs: durationMs,
+            sampleRate: sampleRate,
+            data: data,
+            frameTotal: frameCount
+        )
     }
 
-    private static func u32(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
-        UInt32(bytes[offset])
-            | (UInt32(bytes[offset + 1]) << 8)
-            | (UInt32(bytes[offset + 2]) << 16)
-            | (UInt32(bytes[offset + 3]) << 24)
+    private static func u32(_ data: Data, _ offset: Int) -> UInt32 {
+        UInt32(data[offset])
+            | (UInt32(data[offset + 1]) << 8)
+            | (UInt32(data[offset + 2]) << 16)
+            | (UInt32(data[offset + 3]) << 24)
     }
 
     func frame(atMs positionMs: Double) -> BakedVisualFrame? {
-        guard !frames.isEmpty else { return nil }
+        guard frameTotal > 0 else { return nil }
         let seconds = max(0.0, positionMs) / 1000.0
         var index = Int(seconds * Double(fps))
         if index < 0 { index = 0 }
-        if index >= frames.count { index = frames.count - 1 }
-        return frames[index]
+        if index >= frameTotal { index = frameTotal - 1 }
+        let frameStart = data.startIndex + Self.headerSize + index * Self.stride
+        var bands = [Float](repeating: 0, count: Self.bandCount)
+        for i in 0..<Self.bandCount {
+            bands[i] = Float(data[frameStart + i]) / 255.0
+        }
+        let waveStart = frameStart + Self.bandCount
+        var waveform = [Float](repeating: 0, count: Self.waveCount)
+        for i in 0..<Self.waveCount {
+            waveform[i] = Float(Int8(bitPattern: data[waveStart + i])) / 127.0
+        }
+        let levelStart = waveStart + Self.waveCount
+        return BakedVisualFrame(
+            bands: bands,
+            waveform: waveform,
+            rms: Float(data[levelStart]) / 255.0,
+            peak: Float(data[levelStart + 1]) / 255.0,
+            energy: Float(data[levelStart + 2]) / 255.0,
+            beat: (data[levelStart + 3] & 1) != 0
+        )
     }
 
     func asSpectrumFrame(atMs positionMs: Double) -> SpectrumFrame? {

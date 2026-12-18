@@ -8,6 +8,7 @@ struct ServerLibraryView: View {
     @State private var showImporter = false
     @State private var importError: String? = nil
     @State private var uploading = false
+    @State private var pendingDelete: LibraryTrack? = nil
 
     private var tracks: [LibraryTrack] {
         model.serverTracks
@@ -72,6 +73,28 @@ struct ServerLibraryView: View {
             case .failure(let error):
                 importError = error.localizedDescription
             }
+        }
+        .confirmationDialog(
+            "Delete this song from the server?",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { presented in
+                    if !presented { pendingDelete = nil }
+                }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let track = pendingDelete {
+                Button("Delete", role: .destructive) {
+                    pendingDelete = nil
+                    Task { await model.deleteServerTrack(track) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDelete = nil
+            }
+        } message: {
+            Text("The audio and baked visuals are removed from your server. This cannot be undone.")
         }
     }
 
@@ -205,7 +228,7 @@ struct ServerLibraryView: View {
                     .accessibilityHint(isCurrent ? "Pauses or resumes this library song" : "Plays this library song")
 
                     Button {
-                        Task { await model.deleteServerTrack(track) }
+                        pendingDelete = track
                     } label: {
                         Image(systemName: "trash")
                             .font(.system(size: 14, weight: .semibold))

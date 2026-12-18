@@ -43,6 +43,7 @@ final class ServerLibraryPlayer: NSObject, ObservableObject {
     private var timeObserver: Any? = nil
     private var endObserver: NSObjectProtocol? = nil
     private var timeControlObservation: NSKeyValueObservation? = nil
+    private var itemStatusObservation: NSKeyValueObservation? = nil
     private var anchorPositionMs: Double = 0
     private var anchorTimestampMs: Int64 = 0
     private var isSeeking = false
@@ -102,6 +103,15 @@ final class ServerLibraryPlayer: NSObject, ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.handleTrackEnded()
+            }
+        }
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            guard observed.status == .failed else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.isActive else { return }
+                self.isPlaying = false
+                self.errorMessage = "This song cannot be played on this iPhone."
+                self.notifyState()
             }
         }
         timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observed, _ in
@@ -261,6 +271,8 @@ final class ServerLibraryPlayer: NSObject, ObservableObject {
         endObserver = nil
         timeControlObservation?.invalidate()
         timeControlObservation = nil
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
         player?.pause()
         player = nil
         loadingTrackId = nil

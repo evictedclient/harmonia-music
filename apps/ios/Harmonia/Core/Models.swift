@@ -7,7 +7,7 @@ enum HarmoniaAppVersion {
     static let string: String = {
         let raw = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "0.3.1" : trimmed
+        return trimmed.isEmpty ? "0.3.2" : trimmed
     }()
 }
 

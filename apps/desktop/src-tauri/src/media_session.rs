@@ -265,7 +265,6 @@ mod platform {
         let Some(state) = app.try_state::<std::sync::Arc<crate::state::HostState>>() else {
             return;
         };
-        let state = state.inner().clone();
         let command = match action {
             "play" => PlayerCommand::Play { uri: None },
             "pause" => PlayerCommand::Pause,
@@ -277,24 +276,10 @@ mod platform {
             },
             _ => return,
         };
-        let local_id = state.local_device_id();
-        let owner = state
-            .playback
-            .lock()
-            .expect("playback lock poisoned")
-            .as_ref()
-            .map(|snapshot| snapshot.owner_device_id.clone())
-            .unwrap_or_default();
-        if owner.is_empty() || local_id.as_deref() == Some(owner.as_str()) {
-            let _ = state.execute_local_command(&command).await;
-        } else {
-            let command_id = uuid::Uuid::new_v4().to_string();
-            let _ = state.send_ws(harmonia_protocol::ClientMessage::RemoteCommand {
-                target_device_id: Some(owner),
-                command_id,
-                command,
-            });
-        }
+        // Same routing as the UI and tray: the chosen playback device while
+        // synced, local Soloist otherwise. Never start Soloist on this PC while
+        // the iPhone is chosen.
+        let _ = crate::commands::dispatch_player_command(state.inner(), command, None).await;
     }
 
     #[cfg(test)]
