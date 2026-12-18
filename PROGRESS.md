@@ -2,7 +2,7 @@
 
 Updated: 2026-12-18
 
-## Unreleased — custom window frame, stage cover, lyrics, media cover, iOS parity
+## Release v0.2.7 — custom window frame, stage cover, lyrics, media cover, iOS parity
 
 - Custom Windows title bar: `tauri.conf.json` sets `decorations: false`,
   `shadow: true` and `backgroundColor: "#06141B"`; on Windows 11 the host
@@ -96,6 +96,9 @@ Updated: 2026-12-18
   overlay or another media-session reader, the 900×620 minimum window size,
   and the iOS Now Playing artwork/commands and lyrics card on a phone or
   simulator.
+- Version bumped to 0.2.7 across Cargo workspace/lockfile, desktop
+  package/lockfile, `tauri.conf.json`, UI version/fixtures, iOS
+  `project.yml` (build 9) and the iOS version fallback.
 
 ## Release v0.2.6
 

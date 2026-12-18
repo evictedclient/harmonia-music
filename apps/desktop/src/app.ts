@@ -107,7 +107,7 @@ function snapshotShape(s: PlaybackSnapshot | null): string {
 
 export class App {
   bridge!: Bridge;
-  version = "0.2.6";
+  version = "0.2.7";
   auth!: AuthState;
   settings!: HarmoniaSettings;
   soloist!: SoloistStatus;

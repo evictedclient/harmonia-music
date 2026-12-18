@@ -520,7 +520,7 @@ export class FixtureBridge implements Bridge {
 
   async bootstrap(): Promise<Bootstrap> {
     return {
-      version: "0.2.6",
+      version: "0.2.7",
       protocol_version: 1,
       backend_url: this.auth.backend_url,
       auth: this.authState(),
@@ -984,7 +984,7 @@ export class FixtureBridge implements Bridge {
   async updateCheck(): Promise<UpdateInfo> {
     await this.delay(120);
     return {
-      current_version: "0.2.6",
+      current_version: "0.2.7",
       available: false,
       version: null,
       notes: null,
