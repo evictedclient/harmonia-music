@@ -114,6 +114,14 @@ private struct QueueAddBody: Encodable {
     let uri: String
 }
 
+private struct SyncModeBody: Encodable {
+    let enabled: Bool
+}
+
+private struct SyncDeviceBody: Encodable {
+    let device_id: String
+}
+
 /// Async REST client. Holds no UI state; `AppModel` owns the session.
 actor APIClient {
     private let store: SessionStore
@@ -536,6 +544,147 @@ actor APIClient {
     func playerQueue(deviceId: String?, uri: String) async throws {
         let body = try encode(QueueAddBody(device_id: deviceId, uri: uri))
         try await authorizedNoContent(method: "POST", path: "/v1/player/queue", bodyData: body)
+    }
+
+    // MARK: - Sync mode & chosen playback device
+
+    func syncSetEnabled(_ enabled: Bool) async throws -> SyncSettingsResponse {
+        let body = try encode(SyncModeBody(enabled: enabled))
+        return try await authorizedRequest(SyncSettingsResponse.self, method: "PUT", path: "/v1/sync/mode", bodyData: body)
+    }
+
+    func syncSetDevice(_ deviceId: String) async throws -> SyncSettingsResponse {
+        let body = try encode(SyncDeviceBody(device_id: deviceId))
+        return try await authorizedRequest(SyncSettingsResponse.self, method: "PUT", path: "/v1/sync/device", bodyData: body)
+    }
+
+    // MARK: - Server music library
+
+    func libraryTracks() async throws -> LibraryTracksResponse {
+        try await authorizedRequest(LibraryTracksResponse.self, method: "GET", path: "/v1/library/tracks")
+    }
+
+    func libraryDelete(id: String) async throws {
+        try await authorizedNoContent(method: "DELETE", path: "/v1/library/tracks/\(id)")
+    }
+
+    func libraryUpload(fileURL: URL, title: String, artist: String, album: String) async throws -> LibraryTrack {
+        let base = store.baseURL
+        let filename = fileURL.lastPathComponent
+        let query = [
+            URLQueryItem(name: "title", value: title),
+            URLQueryItem(name: "artist", value: artist),
+            URLQueryItem(name: "album", value: album),
+            URLQueryItem(name: "filename", value: filename)
+        ]
+        let url = try makeURL(base: base, path: "/v1/library/tracks", query: query)
+        var token = try await validAccessToken()
+        for attempt in 0..<2 {
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            request.setValue("Harmonia-iOS/\(HarmoniaAppVersion.string)", forHTTPHeaderField: "User-Agent")
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.timeoutInterval = 300
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await urlSession.upload(for: request, fromFile: fileURL)
+            } catch {
+                throw APIError.transport(error)
+            }
+            guard let http = response as? HTTPURLResponse else {
+                throw APIError(code: "network_error", message: "The server sent an unexpected response.")
+            }
+            if http.statusCode == 401 && attempt == 0 {
+                token = try await validAccessToken(forceRefresh: true)
+                continue
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw Self.decodeError(data: data, status: http.statusCode)
+            }
+            do {
+                return try JSONDecoder().decode(LibraryTrack.self, from: data)
+            } catch {
+                throw APIError(code: "decode_error", message: "The server sent an unexpected response.")
+            }
+        }
+        throw APIError(code: "unauthorized", message: "Sign in again to continue.")
+    }
+
+    private static func serverLibraryDirectory() -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let dir = caches.appendingPathComponent("ServerLibrary", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Download a server song into the app cache (once) and return its file URL.
+    func libraryAudioFile(for track: LibraryTrack) async throws -> URL {
+        let dir = Self.serverLibraryDirectory()
+        let ext = track.format.isEmpty ? "audio" : track.format
+        let destination = dir.appendingPathComponent("\(track.id).\(ext)")
+        if FileManager.default.fileExists(atPath: destination.path) {
+            return destination
+        }
+        let base = store.baseURL
+        let path = "/v1/library/tracks/\(track.id)/audio"
+        var token = try await validAccessToken()
+        for attempt in 0..<2 {
+            let url = try makeURL(base: base, path: path, query: [])
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("Harmonia-iOS/\(HarmoniaAppVersion.string)", forHTTPHeaderField: "User-Agent")
+            request.timeoutInterval = 180
+            let tempURL: URL
+            let response: URLResponse
+            do {
+                (tempURL, response) = try await urlSession.download(for: request)
+            } catch {
+                throw APIError.transport(error)
+            }
+            guard let http = response as? HTTPURLResponse else {
+                throw APIError(code: "network_error", message: "The server sent an unexpected response.")
+            }
+            if http.statusCode == 401 && attempt == 0 {
+                token = try await validAccessToken(forceRefresh: true)
+                continue
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                let data = (try? Data(contentsOf: tempURL)) ?? Data()
+                throw Self.decodeError(data: data, status: http.statusCode)
+            }
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try? FileManager.default.removeItem(at: destination)
+            }
+            do {
+                try FileManager.default.moveItem(at: tempURL, to: destination)
+                return destination
+            } catch {
+                throw APIError(code: "storage_error", message: "Could not save the song on this iPhone.")
+            }
+        }
+        throw APIError(code: "unauthorized", message: "Sign in again to continue.")
+    }
+
+    func libraryVisualizer(trackId: String) async throws -> Data {
+        let base = store.baseURL
+        let path = "/v1/library/tracks/\(trackId)/visualizer"
+        var token = try await validAccessToken()
+        for attempt in 0..<2 {
+            let (data, http) = try await rawRequest(method: "GET", base: base, path: path, query: [], bodyData: nil, token: token)
+            if http.statusCode == 401 && attempt == 0 {
+                token = try await validAccessToken(forceRefresh: true)
+                continue
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw Self.decodeError(data: data, status: http.statusCode)
+            }
+            return data
+        }
+        throw APIError(code: "unauthorized", message: "Sign in again to continue.")
     }
 
     // MARK: - History

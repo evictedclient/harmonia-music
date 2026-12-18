@@ -269,7 +269,7 @@ struct DevicesView: View {
                 .foregroundColor(.shell)
             Spacer()
             BadgeChip(
-                text: model.wsConnected ? "Synced" : "Offline",
+                text: model.wsConnected ? "Online" : "Offline",
                 color: model.wsConnected ? .tidal : .lantern
             )
             HeaderIconButton(systemName: "slider.horizontal.3", label: "Settings") {
@@ -278,30 +278,98 @@ struct DevicesView: View {
         }
     }
 
+    private var playbackDevices: [DeviceSummary] {
+        if model.devices.isEmpty {
+            if let device = model.session?.device { return [device] }
+            return []
+        }
+        return model.devices
+    }
+
     private var syncCard: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: model.wsConnected ? "dot.radiowaves.left.and.right" : "wifi.slash")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(model.wsConnected ? .tidal : .lantern)
-                .frame(width: 40, height: 40)
-                .background(Circle().fill(Color.tidal.opacity(model.wsConnected ? 0.12 : 0.0)))
-            VStack(alignment: .leading, spacing: 4) {
-                Text(model.wsConnected ? "Connected to your space" : "Offline")
-                    .font(HF.semibold(15))
-                    .foregroundColor(.shell)
-                Text(model.wsConnected
-                     ? "Playback, queues, settings and history stay in sync across your devices."
-                     : "Changes stay on this iPhone and sync when the connection returns.")
-                    .font(HF.body(13))
-                    .foregroundColor(.fog)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Playback owner: \(model.ownerLabel)")
-                    .font(HF.caption(11))
-                    .foregroundColor(.shell.opacity(0.75))
-                    .padding(.top, 2)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: model.syncEnabled ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.triangle.2.circlepath.circle")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(model.syncEnabled ? .tidal : .lantern)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(Color.tidal.opacity(model.syncEnabled ? 0.12 : 0.0)))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.syncEnabled ? "Devices synced" : "Devices unsynced")
+                        .font(HF.semibold(15))
+                        .foregroundColor(.shell)
+                    Text(model.syncEnabled
+                         ? "Both devices share one playback session. Choose which device plays it; the other device controls it."
+                         : "This iPhone and your PC can play different songs at the same time.")
+                        .font(HF.body(13))
+                        .foregroundColor(.fog)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 6)
+                Button {
+                    model.toggleSync()
+                } label: {
+                    Text(model.syncEnabled ? "Unsync" : "Sync")
+                        .font(HF.bold(12))
+                        .foregroundColor(model.syncEnabled ? .shell : .abyss)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(model.syncEnabled ? Color.shoal.opacity(0.8) : Color.lantern)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(model.syncBusy)
+                .opacity(model.syncBusy ? 0.6 : 1.0)
+                .accessibilityLabel(model.syncEnabled ? "Unsync devices" : "Sync devices")
             }
-            Spacer(minLength: 0)
+            if model.syncEnabled, !playbackDevices.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Play from")
+                        .font(HF.caption(11))
+                        .foregroundColor(.fog)
+                    ForEach(playbackDevices) { device in
+                        let selected = model.effectivePlaybackDeviceId == device.id
+                        Button {
+                            model.choosePlaybackDevice(device.id)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: device.platform == "ios" ? "iphone" : "desktopcomputer")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(selected ? .tidal : .shell)
+                                    .frame(width: 24)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(device.id == model.myDeviceId ? "This iPhone" : device.name)
+                                        .font(HF.semibold(13))
+                                        .foregroundColor(.shell)
+                                        .lineLimit(1)
+                                    Text(device.online ? "Online" : "Offline")
+                                        .font(HF.caption(11))
+                                        .foregroundColor(.fog)
+                                }
+                                Spacer(minLength: 6)
+                                Text(selected ? "Playing from" : "Play from here")
+                                    .font(HF.caption(11))
+                                    .foregroundColor(selected ? .tidal : .fog)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule(style: .continuous).fill(selected ? Color.tidal.opacity(0.14) : Color.shoal.opacity(0.5)))
+                            }
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.syncBusy)
+                        .accessibilityLabel("Play from \(device.id == model.myDeviceId ? "this iPhone" : device.name)")
+                        .accessibilityAddTraits(selected ? AccessibilityTraits.isSelected : AccessibilityTraits())
+                    }
+                }
+            }
+            Text("Playback owner: \(model.ownerLabel) · \(model.wsConnected ? "Online" : "Offline")")
+                .font(HF.caption(11))
+                .foregroundColor(.shell.opacity(0.75))
         }
         .padding(14)
         .background(
@@ -316,7 +384,7 @@ struct DevicesView: View {
 
     private var thisPhoneSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "On this iPhone", subtitle: "Independent playback that needs no desktop.")
+            SectionHeader(title: "On this iPhone", subtitle: "Playback that needs no desktop.")
             Button {
                 path.append(HarmoniaRoute.localFiles)
             } label: {
@@ -347,11 +415,43 @@ struct DevicesView: View {
             .buttonStyle(PressableRowStyle())
             .accessibilityLabel("Open local files")
 
+            Button {
+                path.append(HarmoniaRoute.serverLibrary)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "icloud.and.arrow.up")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.shell)
+                        .frame(width: 42, height: 42)
+                        .background(Circle().fill(Color.shoal.opacity(0.7)))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Harmonia library")
+                            .font(HF.semibold(15))
+                            .foregroundColor(.shell)
+                        Text(model.libraryPlayer.isActive
+                             ? "Playing server songs with baked visuals"
+                             : model.serverTracks.isEmpty
+                                ? "Upload songs to the server. Plays with baked visuals."
+                                : "\(model.serverTracks.count) songs on your server with baked visuals.")
+                            .font(HF.body(12))
+                            .foregroundColor(.fog)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.fog)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableRowStyle())
+            .accessibilityLabel("Open Harmonia library")
+
             HStack(spacing: 8) {
                 Image(systemName: "info.circle")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.fog)
-                Text("Spotify playback on this iPhone runs in the official Spotify app. Harmonia hands playback to it and controls it through Spotify Connect, then shows an ambient visual because iOS does not allow capturing Spotify audio. When your PC owns playback, its live visuals are mirrored here.")
+                Text("Spotify playback on this iPhone runs in the official Spotify app. Harmonia hands playback to it and controls it through Spotify Connect, then shows an ambient visual because iOS does not allow capturing Spotify audio. Harmonia library songs stream from your server and use visuals baked there; when your PC plays, its live visuals are mirrored here.")
                     .font(HF.body(12))
                     .foregroundColor(.fog)
                     .lineSpacing(2.2)

@@ -329,12 +329,21 @@ pub async fn dispatch_player_command(
         _ => None,
     };
 
+    let sync_enabled = state.sync_enabled();
     let remote_target: Option<Option<String>> = if let Some(target) = explicit_target {
         if local_id.as_deref() == Some(target.as_str()) {
             None
+        } else if !sync_enabled {
+            return Err(BridgeError::new(
+                "sync_disabled",
+                "Devices are unsynced. Sync them to control music on another device.",
+            ));
         } else {
             Some(Some(target))
         }
+    } else if !sync_enabled {
+        // Unsynced: this PC plays on its own and ignores the shared session.
+        None
     } else {
         let owner = state
             .playback
@@ -383,6 +392,51 @@ pub async fn player_command(
     target_device_id: Option<String>,
 ) -> Result<CommandOutcome, BridgeError> {
     dispatch_player_command(&host(&state), command, target_device_id).await
+}
+
+// ---------------------------------------------------------------------------
+// Sync mode and chosen playback device
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sync_set_enabled(
+    app: AppHandle,
+    state: Host<'_>,
+    enabled: bool,
+) -> Result<harmonia_protocol::SyncSettings, BridgeError> {
+    let state = host(&state);
+    let settings: harmonia_protocol::SyncSettings = backend::api_json(
+        &state,
+        &app,
+        Method::PUT,
+        "/v1/sync/mode",
+        &[],
+        Some(json!({ "enabled": enabled })),
+    )
+    .await?;
+    backend::apply_sync_settings(&app, &state, settings.clone()).await;
+    Ok(settings)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sync_set_device(
+    app: AppHandle,
+    state: Host<'_>,
+    device_id: String,
+) -> Result<harmonia_protocol::SyncSettings, BridgeError> {
+    let state = host(&state);
+    let device_id = validate_token_id(&device_id, "playback device")?;
+    let settings: harmonia_protocol::SyncSettings = backend::api_json(
+        &state,
+        &app,
+        Method::PUT,
+        "/v1/sync/device",
+        &[],
+        Some(json!({ "device_id": device_id })),
+    )
+    .await?;
+    backend::apply_sync_settings(&app, &state, settings.clone()).await;
+    Ok(settings)
 }
 
 // ---------------------------------------------------------------------------

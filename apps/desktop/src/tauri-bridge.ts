@@ -33,6 +33,7 @@ import type {
   SnapshotIdResponse,
   SoloistConfigInput,
   SoloistStatus,
+  SyncSettings,
   TokenPair,
   UpdateInfo,
 } from "./types";
@@ -103,6 +104,12 @@ export class TauriBridge implements Bridge {
       command,
       target_device_id: targetDeviceId ?? null,
     });
+  }
+  syncSetEnabled(enabled: boolean): Promise<SyncSettings> {
+    return call("sync_set_enabled", { enabled });
+  }
+  syncSetDevice(deviceId: string): Promise<SyncSettings> {
+    return call("sync_set_device", { device_id: deviceId });
   }
   catalogHome(): Promise<HomeFeed> {
     return call("catalog_home");

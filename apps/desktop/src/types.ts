@@ -338,11 +338,18 @@ export interface Bootstrap {
   local_device_id: string | null;
   local_device_name: string;
   has_saved_backend_url: boolean;
+  sync_enabled: boolean;
+  playback_device_id: string | null;
 }
 
 export interface CommandOutcome {
   command_id: string | null;
   routed_to: "local" | "remote" | "none";
+}
+
+export interface SyncSettings {
+  sync_enabled: boolean;
+  playback_device_id: string | null;
 }
 
 export interface ToastPayload {
@@ -434,6 +441,7 @@ export const HARMONIA_EVENTS = [
   "devices://changed",
   "settings://changed",
   "sync://status",
+  "sync://settings",
   "visualizer://frame",
   "audio://status",
   "window://shown",
@@ -458,6 +466,8 @@ export interface Bridge {
   stopSoloist(): Promise<SoloistStatus>;
   openExternal(url: string): Promise<void>;
   playerCommand(command: PlayerCommand, targetDeviceId?: string | null): Promise<CommandOutcome>;
+  syncSetEnabled(enabled: boolean): Promise<SyncSettings>;
+  syncSetDevice(deviceId: string): Promise<SyncSettings>;
   catalogHome(): Promise<HomeFeed>;
   catalogSearch(input: SearchInput): Promise<SearchResults>;
   catalogLibrary(): Promise<LibrarySnapshot>;

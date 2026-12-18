@@ -2,6 +2,64 @@
 
 Updated: 2026-12-18
 
+## Release v0.3.0 — device sync toggle, server song library, baked visuals
+
+- Sync mode and playback device: a Sync / Unsync button on both the desktop
+  app (top bar, rail and Devices modal) and the iPhone app (Now Playing and
+  Devices tab) switches the account between one shared playback session and
+  independent playback. While synced, either device lists the signed-in
+  devices and lets you choose which one plays (PC or iPhone); the other device
+  shows the shared track and controls it. While unsynced, each device plays
+  its own music and the backend ignores shared playback state, remote
+  commands (`sync_disabled`) and visualiser relay.
+- Backend: new `sync_state.sync_enabled` (default 1) and
+  `sync_state.playback_device_id` columns in migration `0002_sync_and_library.sql`;
+  `PUT /v1/sync/mode {enabled}` and `PUT /v1/sync/device {device_id}` return
+  `SyncSettings` and broadcast `sync_state` (now carrying `sync_enabled` and
+  `playback_device_id`). While synced only the chosen device may publish
+  `playback_state`; changing the chosen device clears the shared snapshot so
+  the new device publishes its own playback. Re-enabling sync resets any
+  stale shared snapshot. Sign-out pause logic is skipped while unsynced.
+- Server music library: `POST /v1/library/tracks` streams a raw audio upload
+  (max 40 MiB; MP3, M4A/MP4, WAV or FLAC) to disk, decodes it with Symphonia,
+  analyses it with the shared `harmonia-audio` analyser and stores baked
+  visualiser frames (`HMLV` v1 binary, 30 fps, 64 bands u8 + 128 waveform i8
+  + rms/peak/energy/flags = 196 bytes per frame, ~1 MiB for 3 minutes) under
+  `<library_dir>/<account_id>/` (default `library` next to the SQLite file,
+  `HARMONIA_LIBRARY_DIR` overrides). `GET /v1/library/tracks` lists songs for
+  the account; `GET /v1/library/tracks/{id}/audio` streams the file with HTTP
+  Range support (200/206/416); `GET /v1/library/tracks/{id}/visualizer`
+  returns the baked frames; `DELETE /v1/library/tracks/{id}` removes the row,
+  audio and frames. All endpoints are account-scoped and require a bearer
+  token. History accepts `library:` URIs; remote `play` accepts `library:` and
+  `local:` URIs.
+- Windows desktop: sync controls in the top bar (device picker while synced
+  plus a Synced/Unsynced button), rail footer, and a Sync section in the
+  Devices modal with a playback-device list; the online indicator now reads
+  Online/Offline so it is separate from sync. New Tauri commands
+  `sync_set_enabled`/`sync_set_device`; the host keeps the latest local
+  Soloist snapshot separately from the displayed snapshot, pauses Soloist
+  when the iPhone is chosen, restores the local snapshot when this PC is
+  chosen or sync turns off, blocks remote commands while unsynced, and only
+  relays live visuals while synced with this PC as the chosen player.
+- iPhone: Sync/Unsync button and Play from device chips in Now Playing, plus
+  Sync and Play-from controls in the Devices tab and sync rows in Settings.
+  New `Core/BakedVisualizer.swift` decodes `HMLV` frames; new
+  `Audio/ServerLibraryPlayer.swift` downloads server songs to the app cache
+  and plays them with AVPlayer (background audio, remote commands for
+  play/pause/next/previous/seek, snapshots published when this iPhone is the
+  chosen playback device). New `Views/ServerLibraryView.swift` lists server
+  songs, uploads audio from Files, plays and deletes them; Library and Devices
+  link to it. Baked frames are fetched per song and pushed to the visualiser
+  at 30 fps from the playback position, so server songs show visuals without
+  the PC or sync; the source badge reads "Baked visuals · Harmonia library".
+  Local files keep live on-device FFT; PC-owned playback keeps the live relay.
+  Unsynced phones stop receiving shared state and keep playing their own
+  songs; if the PC is chosen while synced, phone playback stops.
+- Version bumped to 0.3.0 across Cargo workspace/lockfile, desktop
+  package/lockfile, `tauri.conf.json`, UI version/fixtures, iOS `project.yml`
+  (build 10) and the iOS version fallback.
+
 ## Release v0.2.7 — custom window frame, stage cover, lyrics, media cover, iOS parity
 
 - Custom Windows title bar: `tauri.conf.json` sets `decorations: false`,

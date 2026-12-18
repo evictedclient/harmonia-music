@@ -15,7 +15,9 @@ use sqlx::Row;
 pub fn validate_history_track(track: &Track) -> Result<(), AppError> {
     let uri = track.uri.as_str();
     if uri.len() > 300
-        || !(uri.starts_with("spotify:track:") || uri.starts_with("local:"))
+        || !(uri.starts_with("spotify:track:")
+            || uri.starts_with("local:")
+            || uri.starts_with("library:"))
         || uri
             .bytes()
             .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
@@ -175,6 +177,7 @@ mod tests {
     fn validates_track_fields() {
         assert!(validate_history_track(&track("spotify:track:t1", "Tide")).is_ok());
         assert!(validate_history_track(&track("local:abc", "Local")).is_ok());
+        assert!(validate_history_track(&track("library:abc", "Server song")).is_ok());
         assert!(validate_history_track(&track("spotify:album:a1", "Wrong")).is_err());
         assert!(validate_history_track(&track("https://evil", "Wrong")).is_err());
         assert!(validate_history_track(&track("spotify:track:t1", &"x".repeat(301))).is_err());

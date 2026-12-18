@@ -15,6 +15,7 @@ struct ToastMessage: Identifiable, Equatable {
 
 enum ActiveRoute {
     case local
+    case library
     case connect(ConnectDevice)
     case remote
     case none
@@ -25,6 +26,7 @@ final class AppModel: ObservableObject {
     let api: APIClient
     let socket: SyncSocket
     let localPlayer: LocalAudioPlayer
+    let libraryPlayer: ServerLibraryPlayer
     let remoteVisualizer: RemoteVisualizerFeed
     let lyrics: LyricsController
     private let systemNowPlaying: SystemNowPlaying
@@ -58,6 +60,13 @@ final class AppModel: ObservableObject {
     @Published var updateInfo: AppUpdateInfo? = nil
     @Published var isCheckingForUpdates: Bool = false
     @Published var updateCheckMessage: String? = nil
+    @Published var syncEnabled: Bool = true
+    @Published var playbackDeviceId: String? = nil
+    @Published var syncBusy: Bool = false
+    @Published var serverTracks: [LibraryTrack] = []
+    @Published var serverLibraryLoading: Bool = false
+    @Published var serverLibraryError: String? = nil
+    @Published var bakedVisualizerReady: Bool = false
 
     private var cancellables = Set<AnyCancellable>()
     private var settingsUpdatedAt: Int64 = 0
@@ -76,12 +85,17 @@ final class AppModel: ObservableObject {
     private var visualizerWatching = false
     private var visualizerScreenActive = false
     private var didNotifyUpdate = false
+    private var bakedVisualizers: [String: BakedVisualizerData] = [:]
+    private var bakedOrder: [String] = []
+    private var bakedLoopTask: Task<Void, Never>? = nil
+    private var libraryPlaybackSeq: UInt64 = 0
 
     init(store: SessionStore = .shared) {
         self.store = store
         self.api = APIClient(store: store)
         self.socket = SyncSocket()
         self.localPlayer = LocalAudioPlayer()
+        self.libraryPlayer = ServerLibraryPlayer()
         self.remoteVisualizer = RemoteVisualizerFeed()
         self.lyrics = LyricsController()
         self.systemNowPlaying = SystemNowPlaying()
@@ -107,6 +121,28 @@ final class AppModel: ObservableObject {
         localPlayer.onTrackStarted = { [weak self] track in
             self?.handleLocalTrackStarted(track)
         }
+        libraryPlayer.onStateChange = { [weak self] in
+            self?.handleLibraryPlayerChange()
+        }
+        libraryPlayer.onTrackStarted = { [weak self] track in
+            self?.handleLibraryTrackStarted(track)
+        }
+        libraryPlayer.onTrackEnded = { [weak self] in
+            self?.skipLibraryNext(manual: false)
+        }
+        libraryPlayer.onNextRequest = { [weak self] in
+            self?.skipNext()
+        }
+        libraryPlayer.onPreviousRequest = { [weak self] in
+            self?.skipPrevious()
+        }
+        libraryPlayer.onPlayRequest = { [weak self] track in
+            guard let self else { return }
+            self.playServerTrack(track, in: self.libraryPlayer.playlist)
+        }
+        libraryPlayer.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
         lyrics.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -184,26 +220,47 @@ final class AppModel: ObservableObject {
 
     var isPlaying: Bool {
         if localPlayer.isActive { return localPlayer.isPlaying }
+        if libraryPlayer.isActive { return libraryPlayer.isPlaying }
         return playback?.isPlaying ?? false
     }
 
     var currentShuffle: Bool {
-        localPlayer.isActive ? localPlayer.shuffle : (playback?.shuffle ?? false)
+        if localPlayer.isActive { return localPlayer.shuffle }
+        if libraryPlayer.isActive { return libraryPlayer.shuffle }
+        return playback?.shuffle ?? false
     }
 
     var currentRepeat: RepeatMode {
-        localPlayer.isActive ? localPlayer.repeatMode : (playback?.repeat ?? .off)
+        if localPlayer.isActive { return localPlayer.repeatMode }
+        if libraryPlayer.isActive { return libraryPlayer.repeatMode }
+        return playback?.repeat ?? .off
     }
 
     var currentVolumePercent: Int {
         if localPlayer.isActive { return Int((localPlayer.volume * 100.0).rounded()) }
+        if libraryPlayer.isActive { return Int((libraryPlayer.volume * 100.0).rounded()) }
         return playback?.volume ?? connectTarget?.volume_percent ?? 60
+    }
+
+    /// True when phone playback state should be sent to the shared session.
+    var shouldPublishSharedPlayback: Bool {
+        guard syncEnabled, let myId = myDeviceId else { return false }
+        guard let chosen = playbackDeviceId else { return true }
+        return chosen == myId
+    }
+
+    /// Device chosen to play the shared session (falls back to the current owner).
+    var effectivePlaybackDeviceId: String? {
+        if let chosen = playbackDeviceId { return chosen }
+        if let owner = playback?.owner_device_id, !owner.isEmpty { return owner }
+        return syncEnabled ? myDeviceId : nil
     }
 
     var activeRoute: ActiveRoute {
         if localPlayer.isActive { return .local }
+        if libraryPlayer.isActive { return .library }
         if let target = connectTarget { return .connect(target) }
-        if let owner = playback?.owner_device_id, let myId = myDeviceId, !owner.isEmpty, owner != myId {
+        if syncEnabled, let owner = playback?.owner_device_id, let myId = myDeviceId, !owner.isEmpty, owner != myId {
             return .remote
         }
         return .none
@@ -211,8 +268,9 @@ final class AppModel: ObservableObject {
 
     var ownerLabel: String {
         if localPlayer.isActive { return "Local files" }
+        if libraryPlayer.isActive { return "Harmonia library" }
         if let target = connectTarget { return target.name }
-        if let owner = playback?.owner_device_id, let myId = myDeviceId, !owner.isEmpty, owner != myId {
+        if syncEnabled, let owner = playback?.owner_device_id, let myId = myDeviceId, !owner.isEmpty, owner != myId {
             return playback?.owner_device_name ?? "Another device"
         }
         if let playback, !playback.owner_device_name.isEmpty {
@@ -222,12 +280,13 @@ final class AppModel: ObservableObject {
     }
 
     var isRemoteOwner: Bool {
-        guard !localPlayer.isActive, connectTarget == nil, let owner = playback?.owner_device_id, let myId = myDeviceId else { return false }
+        guard syncEnabled, !localPlayer.isActive, !libraryPlayer.isActive, connectTarget == nil, let owner = playback?.owner_device_id, let myId = myDeviceId else { return false }
         return !owner.isEmpty && owner != myId
     }
 
     var hasActivePlayback: Bool {
         if localPlayer.isActive { return true }
+        if libraryPlayer.isActive { return true }
         return playback?.track != nil && playback?.status != .idle
     }
 
@@ -239,6 +298,9 @@ final class AppModel: ObservableObject {
     func currentPositionMs() -> Double {
         if localPlayer.isActive {
             return localPlayer.currentPositionMs()
+        }
+        if libraryPlayer.isActive {
+            return libraryPlayer.currentPositionMs()
         }
         guard let snapshot = playback else { return 0 }
         let duration = Double(snapshot.track?.duration_ms ?? 0)
@@ -253,6 +315,7 @@ final class AppModel: ObservableObject {
 
     func currentDurationMs() -> Double {
         if localPlayer.isActive { return Double(localPlayer.durationMs) }
+        if libraryPlayer.isActive { return Double(libraryPlayer.durationMs) }
         return Double(playback?.track?.duration_ms ?? 0)
     }
 
@@ -534,6 +597,16 @@ final class AppModel: ObservableObject {
         phoneUpcoming = []
         lastPhoneTrackURI = nil
         likedURIs = []
+        syncEnabled = true
+        playbackDeviceId = nil
+        syncBusy = false
+        serverTracks = []
+        serverLibraryLoading = false
+        serverLibraryError = nil
+        bakedVisualizers.removeAll()
+        bakedOrder.removeAll()
+        resetBakedVisualizer()
+        libraryPlayer.stop()
         playback = nil
         systemNowPlaying.clear()
         lyrics.reset()
@@ -554,7 +627,7 @@ final class AppModel: ObservableObject {
     /// is paused through Spotify and PC playback gets a remote pause command.
     /// The backend also pauses the playback owner on logout as a backstop.
     private func pausePlaybackBeforeSignOut() async {
-        if localPlayer.isActive {
+        if localPlayer.isActive || libraryPlayer.isActive {
             return
         }
         if let target = connectTarget {
@@ -595,6 +668,16 @@ final class AppModel: ObservableObject {
         phoneUpcoming = []
         lastPhoneTrackURI = nil
         localPlayer.stop()
+        libraryPlayer.stop()
+        resetBakedVisualizer()
+        bakedVisualizers.removeAll()
+        bakedOrder.removeAll()
+        serverTracks = []
+        serverLibraryLoading = false
+        serverLibraryError = nil
+        syncEnabled = true
+        playbackDeviceId = nil
+        syncBusy = false
         socket.disconnect()
         if hadSession && revoke, let previousAccessToken {
             try? await api.logout(accessToken: previousAccessToken)
@@ -691,7 +774,12 @@ final class AppModel: ObservableObject {
         case .pong:
             break
         case .syncState(let state):
-            if let snapshot = state.playback {
+            let oldEnabled = syncEnabled
+            let oldDevice = playbackDeviceId
+            syncEnabled = state.sync_enabled
+            playbackDeviceId = state.playback_device_id
+            applySyncConsequences(previousEnabled: oldEnabled, previousDevice: oldDevice)
+            if syncEnabled, let snapshot = state.playback {
                 applyRemoteSnapshot(snapshot)
             }
             if state.playback_revision > lastServerRevision {
@@ -733,11 +821,13 @@ final class AppModel: ObservableObject {
         case .historyStored:
             break
         case .visualizerFrame(let fromDeviceId, _, let frame, _):
-            // Only the current playback owner's frames are valid; this stops
-            // a second signed-in PC from flickering frames into the phone.
-            guard fromDeviceId != myDeviceId,
+            // Only the current playback owner's frames are valid while synced;
+            // this stops a second signed-in PC from flickering frames into the
+            // phone and ignores relay frames while devices are unsynced.
+            guard syncEnabled, fromDeviceId != myDeviceId,
                   let ownerId = playback?.owner_device_id,
-                  ownerId == fromDeviceId else { break }
+                  ownerId == fromDeviceId,
+                  playback?.track?.uri.hasPrefix("library:") != true else { break }
             remoteVisualizer.push(frame)
         case .visualizerWatchState:
             break
@@ -753,7 +843,12 @@ final class AppModel: ObservableObject {
     }
 
     private func applyRemoteSnapshot(_ snapshot: PlaybackSnapshot) {
-        if localPlayer.isActive, let myId = myDeviceId, snapshot.owner_device_id != myId {
+        guard syncEnabled else { return }
+        if let myId = myDeviceId, let chosen = playbackDeviceId, chosen != myId {
+            // Another device is chosen to play; it is the only source.
+            if localPlayer.isActive { localPlayer.stop() }
+            if libraryPlayer.isActive { libraryPlayer.stop() }
+        } else if let myId = myDeviceId, snapshot.owner_device_id != myId, (localPlayer.isActive || libraryPlayer.isActive) {
             return
         }
         if let myId = myDeviceId, snapshot.owner_device_id == myId {
@@ -779,6 +874,287 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: - Sync mode, library and server visuals
+
+    func toggleSync() {
+        guard session != nil, !syncBusy else { return }
+        let target = !syncEnabled
+        syncBusy = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let settings = try await self.api.syncSetEnabled(target)
+                self.applySyncSettingsResponse(settings)
+                self.showToast(settings.sync_enabled ? "Devices synced. Choose where music plays." : "Devices unsynced. Each device plays on its own.", level: .success)
+            } catch {
+                self.showToast(error.localizedDescription, level: .warn)
+            }
+            self.syncBusy = false
+        }
+    }
+
+    func choosePlaybackDevice(_ deviceId: String) {
+        guard session != nil, !syncBusy, !deviceId.isEmpty else { return }
+        syncBusy = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let settings = try await self.api.syncSetDevice(deviceId)
+                self.applySyncSettingsResponse(settings)
+                let name = self.devices.first(where: { $0.id == deviceId })?.name ?? "Device"
+                self.showToast("Playback device: \(name)", level: .info)
+            } catch {
+                self.showToast(error.localizedDescription, level: .warn)
+            }
+            self.syncBusy = false
+        }
+    }
+
+    private func applySyncSettingsResponse(_ settings: SyncSettingsResponse) {
+        let oldEnabled = syncEnabled
+        let oldDevice = playbackDeviceId
+        syncEnabled = settings.sync_enabled
+        playbackDeviceId = settings.playback_device_id
+        applySyncConsequences(previousEnabled: oldEnabled, previousDevice: oldDevice)
+    }
+
+    /// React to sync mode or chosen-device changes: only the chosen device
+    /// plays while synced; unsynced devices play independently.
+    private func applySyncConsequences(previousEnabled: Bool, previousDevice: String?) {
+        _ = previousEnabled
+        _ = previousDevice
+        let myId = myDeviceId
+        if syncEnabled {
+            if let myId, playbackDeviceId == nil || playbackDeviceId == myId {
+                if localPlayer.isActive { publishLocalSnapshotIfAllowed() }
+                if libraryPlayer.isActive { publishLibrarySnapshotIfAllowed() }
+                if connectTarget != nil { refreshPhoneStateAsync() }
+            } else {
+                // Another device plays the shared session; quiet this iPhone.
+                if localPlayer.isActive { localPlayer.stop() }
+                if libraryPlayer.isActive { libraryPlayer.stop() }
+                if let target = connectTarget {
+                    connectTarget = nil
+                    phonePollTask?.cancel()
+                    phonePollTask = nil
+                    Task { [api] in try? await api.playerPause(deviceId: target.id) }
+                }
+            }
+        } else {
+            // Unsynced: drop the other device's shared session from this phone.
+            if !localPlayer.isActive, !libraryPlayer.isActive, connectTarget == nil {
+                if let current = playback, let myId, current.owner_device_id != myId {
+                    playback = nil
+                }
+            }
+        }
+        refreshBakedVisualizerLoop()
+        refreshVisualizerWatchDemand()
+    }
+
+    private func refreshPhoneStateAsync() {
+        Task { [weak self] in
+            await self?.refreshPhoneState(publish: true, showErrors: false)
+        }
+    }
+
+    private func claimPhonePlaybackDeviceIfNeeded() async -> Bool {
+        guard syncEnabled, let myId = myDeviceId, let chosen = playbackDeviceId, chosen != myId else { return true }
+        do {
+            let settings = try await api.syncSetDevice(myId)
+            let oldEnabled = syncEnabled
+            let oldDevice = playbackDeviceId
+            syncEnabled = settings.sync_enabled
+            playbackDeviceId = settings.playback_device_id
+            applySyncConsequences(previousEnabled: oldEnabled, previousDevice: oldDevice)
+            return settings.sync_enabled && (settings.playback_device_id == nil || settings.playback_device_id == myId)
+        } catch {
+            showToast(error.localizedDescription, level: .warn)
+            return false
+        }
+    }
+
+    private func publishLocalSnapshotIfAllowed() {
+        guard let myId = myDeviceId, let snapshot = localPlayer.makeSnapshot(ownerId: myId, ownerName: myDeviceName) else { return }
+        playback = snapshot
+        if shouldPublishSharedPlayback, wsConnected {
+            socket.send(.playbackState(snapshot))
+        }
+    }
+
+    private func publishLibrarySnapshotIfAllowed() {
+        guard let myId = myDeviceId, let snapshot = libraryPlayer.makeSnapshot(ownerId: myId, ownerName: myDeviceName) else { return }
+        playback = snapshot
+        if shouldPublishSharedPlayback, wsConnected {
+            socket.send(.playbackState(snapshot))
+        }
+    }
+
+    // MARK: - Server library
+
+    func loadServerLibrary() async {
+        guard session != nil else { return }
+        serverLibraryLoading = true
+        serverLibraryError = nil
+        do {
+            let response = try await api.libraryTracks()
+            serverTracks = response.tracks
+        } catch {
+            serverLibraryError = error.localizedDescription
+        }
+        serverLibraryLoading = false
+    }
+
+    func uploadServerTracks(_ urls: [URL]) async {
+        guard session != nil else { return }
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer {
+                if scoped { url.stopAccessingSecurityScopedResource() }
+            }
+            let title = url.deletingPathExtension().lastPathComponent
+            do {
+                let uploaded = try await api.libraryUpload(fileURL: url, title: title, artist: "", album: "")
+                showToast("Uploaded “\(uploaded.title)”.", level: .success)
+            } catch {
+                showToast("Could not upload \(url.lastPathComponent): \(error.localizedDescription)", level: .warn)
+            }
+        }
+        await loadServerLibrary()
+    }
+
+    func deleteServerTrack(_ track: LibraryTrack) async {
+        do {
+            try await api.libraryDelete(id: track.id)
+            if libraryPlayer.currentTrack?.id == track.id {
+                libraryPlayer.stop()
+            }
+            serverTracks.removeAll { $0.id == track.id }
+        } catch {
+            showToast(error.localizedDescription, level: .warn)
+        }
+    }
+
+    func playServerTrack(_ track: LibraryTrack, in playlist: [LibraryTrack]? = nil) {
+        guard session != nil else { return }
+        let list: [LibraryTrack] = {
+            if let playlist, !playlist.isEmpty { return playlist }
+            if !serverTracks.isEmpty { return serverTracks }
+            return [track]
+        }()
+        if syncEnabled, let myId = myDeviceId, let chosen = playbackDeviceId, chosen != myId {
+            Task { [weak self] in
+                guard let self else { return }
+                guard await self.claimPhonePlaybackDeviceIfNeeded() else { return }
+                self.playServerTrack(track, in: list)
+            }
+            return
+        }
+        if localPlayer.isActive { localPlayer.stop() }
+        if let target = connectTarget {
+            connectTarget = nil
+            phonePollTask?.cancel()
+            phonePollTask = nil
+            Task { [api] in try? await api.playerPause(deviceId: target.id) }
+        }
+        libraryPlayer.errorMessage = nil
+        libraryPlayer.loadingTrackId = track.id
+        libraryPlaybackSeq &+= 1
+        let seq = libraryPlaybackSeq
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let fileURL = try await self.api.libraryAudioFile(for: track)
+                guard self.libraryPlaybackSeq == seq else { return }
+                self.libraryPlayer.beginPlayback(track: track, playlist: list, fileURL: fileURL, autoplay: true)
+            } catch {
+                guard self.libraryPlaybackSeq == seq else { return }
+                self.libraryPlayer.loadingTrackId = nil
+                self.showToast("Could not play \(track.title): \(error.localizedDescription)", level: .warn)
+            }
+        }
+    }
+
+    private func skipLibraryNext(manual: Bool) {
+        guard libraryPlayer.isActive else { return }
+        if libraryPlayer.repeatMode == .track {
+            libraryPlayer.restartCurrent()
+            return
+        }
+        if let next = libraryPlayer.nextTrack(wrap: libraryPlayer.repeatMode == .context) {
+            playServerTrack(next, in: libraryPlayer.playlist)
+        } else if manual {
+            libraryPlayer.seek(toMs: 0)
+        } else {
+            libraryPlayer.finish()
+        }
+    }
+
+    // MARK: - Baked visualiser (server songs)
+
+    private func ensureBakedVisualizer(for trackId: String) {
+        if bakedVisualizers[trackId] != nil {
+            if libraryPlayer.currentTrack?.id == trackId { bakedVisualizerReady = true }
+            refreshBakedVisualizerLoop()
+            return
+        }
+        bakedVisualizerReady = false
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let data = try await self.api.libraryVisualizer(trackId: trackId)
+                guard let parsed = BakedVisualizerData.parse(data) else { return }
+                if self.bakedVisualizers[trackId] == nil {
+                    if self.bakedVisualizers.count >= 2, let oldest = self.bakedOrder.first {
+                        self.bakedVisualizers.removeValue(forKey: oldest)
+                        self.bakedOrder.removeFirst()
+                    }
+                    self.bakedVisualizers[trackId] = parsed
+                    self.bakedOrder.append(trackId)
+                }
+                if self.libraryPlayer.currentTrack?.id == trackId {
+                    self.bakedVisualizerReady = true
+                    self.refreshBakedVisualizerLoop()
+                }
+            } catch {
+                // Visuals stay ambient when baked data is unavailable.
+            }
+        }
+    }
+
+    private func resetBakedVisualizer() {
+        bakedLoopTask?.cancel()
+        bakedLoopTask = nil
+        bakedVisualizerReady = false
+    }
+
+    private func refreshBakedVisualizerLoop() {
+        let trackId = libraryPlayer.currentTrack?.id ?? ""
+        let shouldRun = visualizerScreenActive && libraryPlayer.isActive && bakedVisualizers[trackId] != nil
+        if !shouldRun {
+            bakedLoopTask?.cancel()
+            bakedLoopTask = nil
+            return
+        }
+        if bakedLoopTask != nil { return }
+        bakedLoopTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if self.libraryPlayer.isActive, self.visualizerScreenActive,
+                   let id = self.libraryPlayer.currentTrack?.id,
+                   let data = self.bakedVisualizers[id],
+                   let frame = data.asSpectrumFrame(atMs: self.libraryPlayer.currentPositionMs()) {
+                    self.remoteVisualizer.pushSpectrum(frame)
+                }
+                do {
+                    try await Task.sleep(nanoseconds: 33_000_000)
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
     // MARK: - Local playback callbacks
 
     private func handleLocalPlayerChange() {
@@ -787,21 +1163,55 @@ final class AppModel: ObservableObject {
             guard let snapshot = localPlayer.makeSnapshot(ownerId: myId, ownerName: myDeviceName) else { return }
             remoteVisualizer.clear()
             playback = snapshot
-            if wsConnected {
+            if shouldPublishSharedPlayback, wsConnected {
                 socket.send(.playbackState(snapshot))
             }
-        } else if let current = playback, current.owner_device_id == myId, current.source == .local {
+        } else if let current = playback, current.owner_device_id == myId, current.source == .local, !(current.track?.uri.hasPrefix("library:") ?? false) {
             var idle = PlaybackSnapshot()
             idle.owner_device_id = myId
             idle.owner_device_name = myDeviceName
             idle.source = .local
             idle.status = .idle
             playback = idle
-            if wsConnected {
+            if shouldPublishSharedPlayback, wsConnected {
                 socket.send(.playbackState(idle))
             }
         }
         refreshVisualizerWatchDemand()
+    }
+
+    private func handleLibraryPlayerChange() {
+        guard let myId = myDeviceId else { return }
+        if libraryPlayer.isActive {
+            guard let snapshot = libraryPlayer.makeSnapshot(ownerId: myId, ownerName: myDeviceName) else { return }
+            playback = snapshot
+            if shouldPublishSharedPlayback, wsConnected {
+                socket.send(.playbackState(snapshot))
+            }
+        } else if let current = playback, current.owner_device_id == myId, current.source == .local, current.track?.uri.hasPrefix("library:") ?? false {
+            var idle = PlaybackSnapshot()
+            idle.owner_device_id = myId
+            idle.owner_device_name = myDeviceName
+            idle.source = .local
+            idle.status = .idle
+            playback = idle
+            remoteVisualizer.clear()
+            if shouldPublishSharedPlayback, wsConnected {
+                socket.send(.playbackState(idle))
+            }
+        }
+        refreshBakedVisualizerLoop()
+        refreshVisualizerWatchDemand()
+    }
+
+    private func handleLibraryTrackStarted(_ track: LibraryTrack) {
+        remoteVisualizer.clear()
+        historyRefreshToken += 1
+        ensureBakedVisualizer(for: track.id)
+        refreshBakedVisualizerLoop()
+        if wsConnected {
+            socket.send(.historyAppend(HistoryAppend(track: track.asTrack(), played_at: harmoniaNowMs())))
+        }
     }
 
     private func handleLocalTrackStarted(_ track: LocalTrack) {
@@ -859,6 +1269,20 @@ final class AppModel: ObservableObject {
 
     func startLocalPlayback(at index: Int) {
         guard localPlayer.tracks.indices.contains(index) else { return }
+        if syncEnabled, let myId = myDeviceId, let chosen = playbackDeviceId, chosen != myId {
+            Task { [weak self] in
+                guard let self else { return }
+                guard await self.claimPhonePlaybackDeviceIfNeeded() else { return }
+                self.startLocalPlaybackNow(at: index)
+            }
+            return
+        }
+        startLocalPlaybackNow(at: index)
+    }
+
+    private func startLocalPlaybackNow(at index: Int) {
+        guard localPlayer.tracks.indices.contains(index) else { return }
+        if libraryPlayer.isActive { libraryPlayer.stop() }
         phonePollTask?.cancel()
         phonePollTask = nil
         connectTarget = nil
@@ -925,7 +1349,7 @@ final class AppModel: ObservableObject {
     }
 
     private func maybeRestorePhoneOwnership() {
-        guard !didRestoreOwnership, connectTarget == nil, !localPlayer.isActive,
+        guard !didRestoreOwnership, connectTarget == nil, !localPlayer.isActive, !libraryPlayer.isActive,
               let myId = myDeviceId, let snapshot = playback,
               snapshot.owner_device_id == myId, snapshot.source == .connect else { return }
         didRestoreOwnership = true
@@ -968,7 +1392,7 @@ final class AppModel: ObservableObject {
             let snapshot = snapshotFromConnectState(state, ownerId: myId, ownerName: myDeviceName)
             playback = snapshot
             refreshVisualizerWatchDemand()
-            if publish && wsConnected {
+            if publish && shouldPublishSharedPlayback && wsConnected {
                 socket.send(.playbackState(snapshot))
             }
             if state.status == .playing, let track = state.track {
@@ -1038,6 +1462,10 @@ final class AppModel: ObservableObject {
             localPlayer.togglePlayPause()
             return
         }
+        if libraryPlayer.isActive {
+            libraryPlayer.togglePlayPause()
+            return
+        }
         if connectTarget != nil {
             let shouldPause = playback?.isPlaying ?? false
             runConnectAction { api, deviceId in
@@ -1092,6 +1520,8 @@ final class AppModel: ObservableObject {
     func skipNext() {
         if localPlayer.isActive {
             localPlayer.skipNext()
+        } else if libraryPlayer.isActive {
+            skipLibraryNext(manual: true)
         } else if connectTarget != nil {
             runConnectAction { api, deviceId in try await api.playerNext(deviceId: deviceId) }
         } else {
@@ -1102,6 +1532,14 @@ final class AppModel: ObservableObject {
     func skipPrevious() {
         if localPlayer.isActive {
             localPlayer.skipPrevious()
+        } else if libraryPlayer.isActive {
+            if libraryPlayer.currentPositionMs() > 3000 {
+                libraryPlayer.seek(toMs: 0)
+            } else if let previous = libraryPlayer.previousTrack() {
+                playServerTrack(previous, in: libraryPlayer.playlist)
+            } else {
+                libraryPlayer.seek(toMs: 0)
+            }
         } else if connectTarget != nil {
             runConnectAction { api, deviceId in try await api.playerPrevious(deviceId: deviceId) }
         } else {
@@ -1113,6 +1551,8 @@ final class AppModel: ObservableObject {
         let target = max(0, milliseconds)
         if localPlayer.isActive {
             localPlayer.seek(toMs: target)
+        } else if libraryPlayer.isActive {
+            libraryPlayer.seek(toMs: target)
         } else if connectTarget != nil {
             let position = UInt64(target.rounded())
             runConnectAction { api, deviceId in try await api.playerSeek(deviceId: deviceId, positionMs: position) }
@@ -1129,6 +1569,8 @@ final class AppModel: ObservableObject {
         let clamped = min(100, max(0, percent))
         if localPlayer.isActive {
             localPlayer.volume = Double(clamped) / 100.0
+        } else if libraryPlayer.isActive {
+            libraryPlayer.volume = Double(clamped) / 100.0
         } else         if connectTarget != nil {
             playback?.volume = clamped
             runConnectAction { api, deviceId in try await api.playerVolume(deviceId: deviceId, volume: clamped) }
@@ -1142,6 +1584,8 @@ final class AppModel: ObservableObject {
         let newValue = !currentShuffle
         if localPlayer.isActive {
             localPlayer.setShuffle(newValue)
+        } else if libraryPlayer.isActive {
+            libraryPlayer.setShuffle(newValue)
         } else if connectTarget != nil {
             runConnectAction { api, deviceId in try await api.playerShuffle(deviceId: deviceId, enabled: newValue) }
         } else {
@@ -1154,6 +1598,8 @@ final class AppModel: ObservableObject {
         let mode = currentRepeat.next
         if localPlayer.isActive {
             localPlayer.cycleRepeat()
+        } else if libraryPlayer.isActive {
+            libraryPlayer.setRepeatMode(mode)
         } else if connectTarget != nil {
             runConnectAction { api, deviceId in try await api.playerRepeat(deviceId: deviceId, mode: mode) }
         } else {
@@ -1190,6 +1636,8 @@ final class AppModel: ObservableObject {
         switch activeRoute {
         case .local:
             showToast("Local files are playing. Choose a Spotify device in Devices to play Spotify tracks.", level: .info)
+        case .library:
+            showToast("Harmonia library songs are playing. Stop them before playing Spotify tracks.", level: .info)
         case .connect:
             runConnectAction { api, deviceId in
                 try await api.playerPlay(deviceId: deviceId, uris: [track.uri])
@@ -1205,6 +1653,8 @@ final class AppModel: ObservableObject {
         switch activeRoute {
         case .local:
             showToast("Local files are playing. Stop them before starting a Spotify context.", level: .info)
+        case .library:
+            showToast("Harmonia library songs are playing. Stop them before starting a Spotify context.", level: .info)
         case .connect:
             runConnectAction { api, deviceId in
                 try await api.playerPlay(deviceId: deviceId, contextUri: uri)
@@ -1228,6 +1678,8 @@ final class AppModel: ObservableObject {
         switch activeRoute {
         case .local:
             showToast("Local files are playing. Stop them before starting Spotify tracks.", level: .info)
+        case .library:
+            showToast("Harmonia library songs are playing. Stop them before starting Spotify tracks.", level: .info)
         case .connect:
             let uris = Array(ordered.prefix(100)).map { $0.uri }
             runConnectAction { api, deviceId in
@@ -1255,6 +1707,8 @@ final class AppModel: ObservableObject {
         switch activeRoute {
         case .local:
             showToast("The local queue only holds your imported files.", level: .info)
+        case .library:
+            showToast("The library queue holds your server songs.", level: .info)
         case .connect:
             guard connectTarget != nil else { return }
             Task { [weak self] in
@@ -1281,6 +1735,14 @@ final class AppModel: ObservableObject {
     private func handleIncomingCommand(commandId: String, fromDeviceId: String, fromDeviceName: String, command: PlayerCommand) async {
         _ = fromDeviceId
         _ = fromDeviceName
+        if libraryPlayer.isActive {
+            if libraryPlayer.applyRemoteCommand(command) {
+                socket.send(.commandResult(commandId: commandId, ok: true, error: nil))
+                return
+            }
+            socket.send(.commandResult(commandId: commandId, ok: false, error: "This command is not available for library playback."))
+            return
+        }
         if localPlayer.isActive {
             if localPlayer.applyRemoteCommand(command) {
                 socket.send(.commandResult(commandId: commandId, ok: true, error: nil))
@@ -1445,14 +1907,18 @@ final class AppModel: ObservableObject {
     /// opening Now Playing for local or phone playback never wakes PC capture.
     func setVisualizerScreenActive(_ active: Bool) {
         visualizerScreenActive = active
+        refreshBakedVisualizerLoop()
         refreshVisualizerWatchDemand()
     }
 
     private var wantsVisualizerWatch: Bool {
-        guard visualizerScreenActive, session != nil, let myId = myDeviceId, let snapshot = playback else {
+        guard visualizerScreenActive, session != nil, syncEnabled, let myId = myDeviceId,
+              let snapshot = playback, let track = snapshot.track else {
             return false
         }
-        return snapshot.owner_device_id != myId && snapshot.track != nil
+        if track.uri.hasPrefix("library:") { return false }
+        if let chosen = playbackDeviceId, chosen == myId { return false }
+        return !snapshot.owner_device_id.isEmpty && snapshot.owner_device_id != myId
     }
 
     private func refreshVisualizerWatchDemand() {

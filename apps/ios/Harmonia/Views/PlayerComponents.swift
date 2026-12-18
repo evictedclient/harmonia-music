@@ -8,6 +8,7 @@ enum HarmoniaRoute: Hashable {
     case artist(String)
     case liked
     case localFiles
+    case serverLibrary
     case settings
 }
 

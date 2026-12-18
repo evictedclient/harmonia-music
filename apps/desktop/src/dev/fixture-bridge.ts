@@ -37,6 +37,7 @@ import type {
   SoloistConfigInput,
   SoloistStatus,
   SpectrumFrame,
+  SyncSettings,
   Track,
   UpdateInfo,
 } from "../types";
@@ -76,6 +77,8 @@ export class FixtureBridge implements Bridge {
   private savedAlbumUris: Set<string>;
   private followedArtistUris: Set<string>;
   private snapshot: PlaybackSnapshot;
+  private syncEnabled = true;
+  private playbackDeviceId: string | null = null;
   private settings: HarmoniaSettings;
   private auth: AuthState;
   private soloist: SoloistStatus;
@@ -110,6 +113,7 @@ export class FixtureBridge implements Bridge {
       this.settings = clone(this.fx.settings);
     }
 
+    this.playbackDeviceId = this.fx.localDeviceId;
     const first = this.track("spotify:track:t-velvet-static");
     const context = {
       uri: "spotify:playlist:pl-late-ferry",
@@ -520,7 +524,7 @@ export class FixtureBridge implements Bridge {
 
   async bootstrap(): Promise<Bootstrap> {
     return {
-      version: "0.2.7",
+      version: "0.3.0",
       protocol_version: 1,
       backend_url: this.auth.backend_url,
       auth: this.authState(),
@@ -533,7 +537,60 @@ export class FixtureBridge implements Bridge {
       local_device_id: this.fx.localDeviceId,
       local_device_name: this.fx.localDeviceName,
       has_saved_backend_url: true,
+      sync_enabled: this.syncEnabled,
+      playback_device_id: this.playbackDeviceId,
     };
+  }
+
+  private syncSettings(): SyncSettings {
+    return { sync_enabled: this.syncEnabled, playback_device_id: this.playbackDeviceId };
+  }
+
+  async syncSetEnabled(enabled: boolean): Promise<SyncSettings> {
+    await this.delay(120);
+    this.syncEnabled = enabled;
+    if (enabled && !this.playbackDeviceId) this.playbackDeviceId = this.fx.localDeviceId;
+    if (!enabled && this.snapshot.owner_device_id !== this.fx.localDeviceId) {
+      this.snapshot = {
+        ...this.snapshot,
+        owner_device_id: this.fx.localDeviceId,
+        owner_device_name: this.fx.localDeviceName,
+      };
+      this.emit("playback://snapshot", clone(this.snapshot));
+    }
+    this.emit("sync://settings", this.syncSettings());
+    return this.syncSettings();
+  }
+
+  async syncSetDevice(deviceId: string): Promise<SyncSettings> {
+    await this.delay(120);
+    const device = this.fx.devices.find((d) => d.id === deviceId);
+    if (!device) {
+      throw { code: "not_found", message: "That device is not signed in to this account." };
+    }
+    this.playbackDeviceId = deviceId;
+    if (deviceId !== this.fx.localDeviceId) {
+      this.snapshot = {
+        ...this.snapshot,
+        owner_device_id: deviceId,
+        owner_device_name: device.name,
+        status: "idle",
+        track: null,
+        context: null,
+        position: { position_ms: 0, timestamp_ms: Date.now(), speed: 0 },
+        queue: { previous: [], upcoming: [] },
+      };
+      this.emit("playback://snapshot", clone(this.snapshot));
+    } else if (this.snapshot.owner_device_id !== this.fx.localDeviceId) {
+      this.snapshot = {
+        ...this.snapshot,
+        owner_device_id: this.fx.localDeviceId,
+        owner_device_name: this.fx.localDeviceName,
+      };
+      this.emit("playback://snapshot", clone(this.snapshot));
+    }
+    this.emit("sync://settings", this.syncSettings());
+    return this.syncSettings();
   }
 
   async saveBackendUrl(backendUrl: string): Promise<AuthState> {
@@ -734,7 +791,7 @@ export class FixtureBridge implements Bridge {
         };
       }
     }
-    const remote = this.snapshot.owner_device_id !== this.fx.localDeviceId;
+    const remote = this.syncEnabled && this.snapshot.owner_device_id !== this.fx.localDeviceId;
     this.applyCommand(command);
     if (remote) {
       const commandId = uid("cmd");
@@ -984,7 +1041,7 @@ export class FixtureBridge implements Bridge {
   async updateCheck(): Promise<UpdateInfo> {
     await this.delay(120);
     return {
-      current_version: "0.2.7",
+      current_version: "0.3.0",
       available: false,
       version: null,
       notes: null,

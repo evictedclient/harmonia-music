@@ -18,8 +18,8 @@ use futures_util::{SinkExt, StreamExt};
 use crate::tokens::with_spotify_token;
 use harmonia_protocol::{
     ClientMessage, DeviceSummary, HarmoniaSettings, PlaybackSnapshot, PlaybackStatus,
-    PlayerCommand, PositionAnchor, ServerMessage, VisualizerFrame, MAX_WS_MESSAGE_BYTES,
-    PROTOCOL_VERSION, VISUALIZER_BAND_COUNT, VISUALIZER_WAVE_COUNT,
+    PlayerCommand, PositionAnchor, ServerMessage, SyncSettings, VisualizerFrame,
+    MAX_WS_MESSAGE_BYTES, PROTOCOL_VERSION, VISUALIZER_BAND_COUNT, VISUALIZER_WAVE_COUNT,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -53,6 +53,8 @@ struct HubState {
     /// The connection id makes watcher state stale automatically when a device
     /// reconnects and replaces its old socket.
     watchers: HashMap<String, HashMap<String, String>>,
+    /// Cached account sync controls for per-frame checks: (enabled, device).
+    sync_controls: HashMap<String, (bool, Option<String>)>,
 }
 
 #[derive(Debug, Default)]
@@ -410,6 +412,23 @@ impl Hub {
         self.lock().owners.get(account_id).cloned()
     }
 
+    /// Cache the account's sync mode and chosen playback device for the
+    /// per-message checks (visualiser frames arrive at 30 fps, so they must
+    /// not query SQLite each time).
+    pub fn set_sync_controls(&self, account_id: &str, enabled: bool, device: Option<String>) {
+        self.lock()
+            .sync_controls
+            .insert(account_id.to_string(), (enabled, device));
+    }
+
+    pub fn sync_controls(&self, account_id: &str) -> (bool, Option<String>) {
+        self.lock()
+            .sync_controls
+            .get(account_id)
+            .cloned()
+            .unwrap_or((true, None))
+    }
+
     /// True if no pending command already uses this (account, requester, id).
     pub fn reserve_pending(
         &self,
@@ -525,6 +544,54 @@ pub struct StoredSyncState {
     pub playback_revision: u64,
     pub settings: HarmoniaSettings,
     pub settings_updated_at: i64,
+    pub sync_enabled: bool,
+    pub playback_device_id: Option<String>,
+}
+
+impl Default for StoredSyncState {
+    fn default() -> Self {
+        Self {
+            playback: None,
+            playback_revision: 0,
+            settings: HarmoniaSettings::default(),
+            settings_updated_at: 0,
+            sync_enabled: true,
+            playback_device_id: None,
+        }
+    }
+}
+
+impl StoredSyncState {
+    /// The device that currently plays the shared session while synced.
+    pub fn effective_playback_device(&self) -> Option<String> {
+        self.playback_device_id
+            .clone()
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                self.playback
+                    .as_ref()
+                    .map(|snapshot| snapshot.owner_device_id.clone())
+                    .filter(|id| !id.is_empty())
+            })
+    }
+
+    pub fn sync_settings(&self) -> SyncSettings {
+        SyncSettings {
+            sync_enabled: self.sync_enabled,
+            playback_device_id: self.playback_device_id.clone(),
+        }
+    }
+}
+
+pub fn sync_state_message(stored: StoredSyncState) -> ServerMessage {
+    ServerMessage::SyncState {
+        playback: stored.playback.map(Box::new),
+        playback_revision: stored.playback_revision,
+        settings: stored.settings,
+        settings_updated_at: stored.settings_updated_at,
+        sync_enabled: stored.sync_enabled,
+        playback_device_id: stored.playback_device_id,
+    }
 }
 
 pub async fn load_sync_state(
@@ -532,18 +599,13 @@ pub async fn load_sync_state(
     account_id: &str,
 ) -> Result<StoredSyncState, AppError> {
     let row = sqlx::query(
-        "SELECT playback_json, playback_revision, settings_json, settings_updated_at FROM sync_state WHERE account_id = ?",
+        "SELECT playback_json, playback_revision, settings_json, settings_updated_at, sync_enabled, playback_device_id FROM sync_state WHERE account_id = ?",
     )
     .bind(account_id)
     .fetch_optional(state.db())
     .await?;
     let Some(row) = row else {
-        return Ok(StoredSyncState {
-            playback: None,
-            playback_revision: 0,
-            settings: HarmoniaSettings::default(),
-            settings_updated_at: 0,
-        });
+        return Ok(StoredSyncState::default());
     };
     use sqlx::Row;
     let playback_json: Option<String> = row.get("playback_json");
@@ -558,11 +620,133 @@ pub async fn load_sync_state(
         .unwrap_or_default()
         .sanitized();
     let settings_updated_at: i64 = row.get("settings_updated_at");
+    let sync_enabled: i64 = row.try_get("sync_enabled").unwrap_or(1);
+    let playback_device_id: Option<String> = row.try_get("playback_device_id").ok().flatten();
     Ok(StoredSyncState {
         playback,
         playback_revision: revision.max(0) as u64,
         settings,
         settings_updated_at,
+        sync_enabled: sync_enabled != 0,
+        playback_device_id: playback_device_id.filter(|id| !id.is_empty()),
+    })
+}
+
+/// Broadcast the current sync_state to the account's connections.
+pub async fn broadcast_sync_state(
+    state: &AppState,
+    account_id: &str,
+    exclude_device: Option<&str>,
+) -> Result<(), AppError> {
+    let stored = load_sync_state(state, account_id).await?;
+    state
+        .hub()
+        .broadcast(account_id, exclude_device, sync_state_message(stored));
+    Ok(())
+}
+
+async fn ensure_sync_row(state: &AppState, account_id: &str) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO sync_state (account_id, playback_revision, settings_updated_at, sync_enabled) \
+         VALUES (?, 0, 0, 1) ON CONFLICT(account_id) DO NOTHING",
+    )
+    .bind(account_id)
+    .execute(state.db())
+    .await?;
+    Ok(())
+}
+
+async fn device_belongs_to_account(
+    state: &AppState,
+    account_id: &str,
+    device_id: &str,
+) -> Result<bool, AppError> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM devices WHERE id = ? AND account_id = ? AND revoked_at IS NULL",
+    )
+    .bind(device_id)
+    .bind(account_id)
+    .fetch_optional(state.db())
+    .await?;
+    Ok(found.is_some())
+}
+
+/// Turn device sync on or off for the whole account. Both clients share this
+/// mode: while off each device plays its own music independently.
+pub async fn set_sync_mode(
+    state: &AppState,
+    account_id: &str,
+    enabled: bool,
+) -> Result<SyncSettings, AppError> {
+    ensure_sync_row(state, account_id).await?;
+    let current = load_sync_state(state, account_id).await?;
+    let was_enabled = current.sync_enabled;
+    let had_playback = current.playback.is_some();
+    let mut chosen = current.playback_device_id.clone();
+    if enabled && chosen.is_none() {
+        if let Some(owner) = current.effective_playback_device() {
+            if device_belongs_to_account(state, account_id, &owner).await? {
+                chosen = Some(owner.clone());
+            }
+        }
+    }
+    sqlx::query("UPDATE sync_state SET sync_enabled = ?, playback_device_id = ? WHERE account_id = ?")
+        .bind(if enabled { 1 } else { 0 })
+        .bind(&chosen)
+        .bind(account_id)
+        .execute(state.db())
+        .await?;
+    state.hub().set_sync_controls(account_id, enabled, chosen.clone());
+    if enabled {
+        if let Some(device) = chosen.as_deref() {
+            state.hub().set_owner(account_id, device);
+        }
+        // Re-enabling sync starts from a clean shared session: the chosen
+        // device publishes its own playback (or stays idle). This prevents a
+        // stale snapshot from before the unsynced period from reappearing.
+        if !was_enabled && had_playback {
+            publish_server_snapshot(state, account_id, PlaybackSnapshot::default(), None).await?;
+        }
+    }
+    broadcast_sync_state(state, account_id, None).await?;
+    Ok(SyncSettings {
+        sync_enabled: enabled,
+        playback_device_id: chosen,
+    })
+}
+
+/// Choose which device plays the shared session while synced. Changing the
+/// device clears the shared snapshot so the newly chosen device can publish
+/// its own playback (and the old device pauses when it sees the change).
+pub async fn set_sync_device(
+    state: &AppState,
+    account_id: &str,
+    device_id: &str,
+) -> Result<SyncSettings, AppError> {
+    if !device_belongs_to_account(state, account_id, device_id).await? {
+        return Err(AppError::not_found("That device is not signed in to this account."));
+    }
+    ensure_sync_row(state, account_id).await?;
+    let current = load_sync_state(state, account_id).await?;
+    let previous = current.effective_playback_device();
+    sqlx::query("UPDATE sync_state SET playback_device_id = ? WHERE account_id = ?")
+        .bind(device_id)
+        .bind(account_id)
+        .execute(state.db())
+        .await?;
+    state
+        .hub()
+        .set_sync_controls(account_id, current.sync_enabled, Some(device_id.to_string()));
+    state.hub().set_owner(account_id, device_id);
+    if previous.as_deref() != Some(device_id)
+        && (previous.is_some() || current.playback.is_some())
+    {
+        publish_server_snapshot(state, account_id, PlaybackSnapshot::default(), None).await?;
+    }
+    broadcast_sync_state(state, account_id, None).await?;
+    Ok(SyncSettings {
+        sync_enabled: current.sync_enabled,
+        playback_device_id: Some(device_id.to_string()),
     })
 }
 
@@ -634,13 +818,20 @@ pub(crate) async fn stop_playback_after_device_leave(
         Ok(stored) => stored,
         Err(_) => return,
     };
-    let Some(snapshot) = stored.playback else {
+    // While sync is off each device plays independently; signing out on one
+    // device must not pause another device's music.
+    if !stored.sync_enabled {
+        return;
+    }
+    let Some(snapshot) = stored.playback.clone() else {
         return;
     };
     if snapshot.track.is_none() || snapshot.status == PlaybackStatus::Idle {
         return;
     }
-    let owner = snapshot.owner_device_id.clone();
+    let owner = stored
+        .effective_playback_device()
+        .unwrap_or_else(|| snapshot.owner_device_id.clone());
     let has_other_owner = !owner.is_empty() && owner != leaving_device_id;
     if has_other_owner && state.hub().is_online(account_id, &owner) {
         let _ = state.hub().send_to(
@@ -691,6 +882,19 @@ pub(crate) async fn stop_playback_after_device_leave(
         PlaybackSnapshot::default()
     };
     let _ = publish_server_snapshot(state, account_id, next, None).await;
+    if stored.playback_device_id.as_deref() == Some(leaving_device_id) {
+        let _ = sqlx::query(
+            "UPDATE sync_state SET playback_device_id = NULL WHERE account_id = ? AND playback_device_id = ?",
+        )
+        .bind(account_id)
+        .bind(leaving_device_id)
+        .execute(state.db())
+        .await;
+        let updated = load_sync_state(state, account_id).await.ok();
+        let enabled = updated.as_ref().map(|s| s.sync_enabled).unwrap_or(true);
+        state.hub().set_sync_controls(account_id, enabled, None);
+        let _ = broadcast_sync_state(state, account_id, None).await;
+    }
 }
 
 async fn persist_settings(
@@ -784,6 +988,13 @@ async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
         Err(_) => None,
     };
     let stored = load_sync_state(&state, &account_id).await.ok();
+    if let Some(stored) = stored.as_ref() {
+        state.hub().set_sync_controls(
+            &account_id,
+            stored.sync_enabled,
+            stored.playback_device_id.clone(),
+        );
+    }
     let latest_revision = stored.as_ref().map(|s| s.playback_revision).unwrap_or(0);
     let current_device = devices
         .iter()
@@ -807,20 +1018,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, auth: AuthDevice) {
         devices,
         latest_revision,
     };
-    let sync_state = match stored {
-        Some(stored) => ServerMessage::SyncState {
-            playback: stored.playback.map(Box::new),
-            playback_revision: stored.playback_revision,
-            settings: stored.settings,
-            settings_updated_at: stored.settings_updated_at,
-        },
-        None => ServerMessage::SyncState {
-            playback: None,
-            playback_revision: 0,
-            settings: HarmoniaSettings::default(),
-            settings_updated_at: 0,
-        },
-    };
+    let sync_state = sync_state_message(stored.unwrap_or_default());
     let _ = tx.send(hello);
     let _ = tx.send(sync_state);
     if state.hub().watchers_active(&account_id) {
@@ -1014,12 +1212,25 @@ fn valid_playback_uri(uri: &str, allow_any_spotify: bool) -> bool {
     }
 }
 
+fn valid_play_uri(uri: &str) -> bool {
+    if valid_playback_uri(uri, true) {
+        return true;
+    }
+    for prefix in ["library:", "local:"] {
+        if let Some(rest) = uri.strip_prefix(prefix) {
+            return !rest.is_empty()
+                && rest.len() <= 64
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        }
+    }
+    false
+}
+
 fn validate_command(command: &PlayerCommand) -> bool {
     match command {
-        PlayerCommand::Play { uri } => uri
-            .as_deref()
-            .map(|u| valid_playback_uri(u, true))
-            .unwrap_or(true),
+        PlayerCommand::Play { uri } => uri.as_deref().map(valid_play_uri).unwrap_or(true),
         PlayerCommand::Seek { position_ms } => *position_ms <= 86_400_000,
         PlayerCommand::SetVolume { volume } => *volume <= 100,
         PlayerCommand::AddToQueue { uri } => valid_playback_uri(uri, false),
@@ -1059,23 +1270,41 @@ async fn process_client_message(
         ClientMessage::Ping { nonce } => Ok((vec![ServerMessage::Pong { nonce }], false)),
         ClientMessage::RequestSync => {
             let stored = load_sync_state(state, account_id).await?;
-            Ok((
-                vec![ServerMessage::SyncState {
-                    playback: stored.playback.map(Box::new),
-                    playback_revision: stored.playback_revision,
-                    settings: stored.settings,
-                    settings_updated_at: stored.settings_updated_at,
-                }],
-                false,
-            ))
+            Ok((vec![sync_state_message(stored)], false))
         }
         ClientMessage::PlaybackState { snapshot } => {
+            let (sync_enabled, chosen_device) = state.hub().sync_controls(account_id);
+            // While sync is off, devices play independently and their state
+            // stays on the device. While synced, only the chosen playback
+            // device may publish the shared session.
+            if !sync_enabled {
+                return Ok((Vec::new(), false));
+            }
+            if let Some(chosen) = chosen_device.as_deref() {
+                if chosen != device_id {
+                    return Ok((Vec::new(), false));
+                }
+            }
             let mut snapshot = sanitize_snapshot(snapshot);
             let now = now_ms();
             snapshot.owner_device_id = auth.device_id.clone();
             snapshot.owner_device_name = auth.device_name.clone();
             snapshot.updated_at = now;
             persist_playback(state, account_id, &mut snapshot).await?;
+            let mut adopted_device = false;
+            if chosen_device.is_none() {
+                sqlx::query(
+                    "UPDATE sync_state SET playback_device_id = ? WHERE account_id = ?",
+                )
+                .bind(device_id)
+                .bind(account_id)
+                .execute(state.db())
+                .await?;
+                state
+                    .hub()
+                    .set_sync_controls(account_id, true, Some(device_id.to_string()));
+                adopted_device = true;
+            }
             state.hub().set_owner(account_id, device_id);
             state.hub().broadcast(
                 account_id,
@@ -1085,6 +1314,9 @@ async fn process_client_message(
                 },
             );
             let mut direct = Vec::new();
+            if adopted_device {
+                let _ = broadcast_sync_state(state, account_id, Some(device_id)).await;
+            }
             // A phone may already be watching when playback moves to this
             // device; tell the new owner to start capturing/relaying.
             if state.hub().watchers_active(account_id) {
@@ -1131,9 +1363,23 @@ async fn process_client_message(
                     false,
                 ));
             }
+            let stored = load_sync_state(state, account_id).await?;
+            if !stored.sync_enabled {
+                return Ok((
+                    vec![ServerMessage::CommandAck {
+                        command_id,
+                        ok: false,
+                        error: Some("sync_disabled".into()),
+                    }],
+                    false,
+                ));
+            }
             let target = match requested_target {
                 Some(target) => target.to_string(),
-                None => match state.hub().owner(account_id) {
+                None => match stored
+                    .effective_playback_device()
+                    .or_else(|| state.hub().owner(account_id))
+                {
                     Some(owner) if owner != device_id => owner,
                     _ => {
                         return Ok((
@@ -1270,6 +1516,13 @@ async fn process_client_message(
             Ok((vec![ServerMessage::HistoryStored { id, played_at }], false))
         }
         ClientMessage::VisualizerWatch { active } => {
+            let (sync_enabled, _) = state.hub().sync_controls(account_id);
+            if active && !sync_enabled {
+                return Ok((
+                    vec![ServerMessage::VisualizerWatchState { active: false }],
+                    false,
+                ));
+            }
             if let Some(active) = state
                 .hub()
                 .set_watcher(account_id, device_id, conn_id, active)
@@ -1283,6 +1536,15 @@ async fn process_client_message(
             Ok((Vec::new(), false))
         }
         ClientMessage::VisualizerFrame { frame } => {
+            let (sync_enabled, chosen_device) = state.hub().sync_controls(account_id);
+            if !sync_enabled {
+                return Ok((Vec::new(), false));
+            }
+            if let Some(chosen) = chosen_device.as_deref() {
+                if chosen != device_id {
+                    return Ok((Vec::new(), false));
+                }
+            }
             if !valid_visualizer_frame(&frame) {
                 return Ok((
                     vec![ServerMessage::Error {

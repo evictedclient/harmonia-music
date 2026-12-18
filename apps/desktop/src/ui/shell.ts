@@ -71,10 +71,11 @@ export function renderRail(app: App): string {
       <div class="rail-playlists">${playlistItems || (app.libraryState.loading ? "" : `<p class="rail-empty">Playlists you create or follow will live here.</p>`)}${playlistSkeleton}</div>
     </div>
     <div class="rail-foot">
-      <button type="button" class="sync-chip ${app.online ? "is-on" : "is-off"}" data-action="nav:devices" title="${app.online ? "Synced with your devices" : "Offline"}">
-        ${icon(app.online ? "wifi" : "wifiOff", "", 16)}
-        <span class="sync-label">${app.online ? "Synced" : "Offline"}</span>
+      <button type="button" class="sync-chip sync-toggle ${app.syncEnabled ? "is-on" : "is-off"}" data-action="sync:toggle" aria-pressed="${app.syncEnabled}" title="${app.syncEnabled ? "Devices are synced. Click to unsync them." : "Devices are unsynced. Click to sync them."}">
+        ${icon(app.syncEnabled ? "cast" : "wifiOff", "", 16)}
+        <span class="sync-label">${app.syncEnabled ? "Synced" : "Unsynced"}</span>
       </button>
+      <span class="rail-online ${app.online ? "is-on" : "is-off"}"><i class="online-dot ${app.online ? "is-on" : ""}"></i>${app.online ? "Online" : "Offline"}</span>
       <div class="rail-account">
         <span class="avatar" aria-hidden="true">${esc((app.auth.account?.display_name ?? "H").slice(0, 1).toUpperCase())}</span>
         <span class="ra-text"><strong>${esc(app.auth.account?.display_name ?? app.localDeviceName)}</strong><small>${app.localDeviceName}</small></span>
@@ -84,10 +85,25 @@ export function renderRail(app: App): string {
 
 export function renderTopbarRight(app: App): string {
   const page = app.page;
+  const devices = app.devices.length ? app.devices : app.auth.device ? [app.auth.device] : [];
+  const selectedDevice = app.effectivePlaybackDeviceId();
+  const devicePicker =
+    app.syncEnabled && devices.length
+      ? `<label class="sync-device-pick" title="Device that plays the synced session"><span class="sr-only">Playback device</span><select data-select="playback-device" aria-label="Playback device" ${app.syncBusy ? "disabled" : ""}>${devices
+          .map(
+            (d) =>
+              `<option value="${esc(d.id)}" ${d.id === selectedDevice ? "selected" : ""}>${esc(d.name)}${d.id === app.localDeviceId ? " (this PC)" : ""}${d.online ? "" : " · offline"}</option>`,
+          )
+          .join("")}</select></label>`
+      : "";
   return `
-    <button type="button" class="top-chip sync-chip ${app.online ? "is-on" : "is-off"}" data-action="nav:devices" title="${app.online ? "Synced with your devices" : "Offline"}">
-      ${icon(app.online ? "wifi" : "wifiOff", "", 16)}<span class="chip-text">${app.online ? "Synced" : "Offline"}</span>
+    ${devicePicker}
+    <button type="button" class="top-chip sync-chip sync-toggle ${app.syncEnabled ? "is-on" : "is-off"}" data-action="sync:toggle" aria-pressed="${app.syncEnabled}" title="${app.syncEnabled ? "Devices are synced. Click to unsync them." : "Devices are unsynced. Click to sync them."}">
+      ${icon(app.syncEnabled ? "cast" : "wifiOff", "", 16)}<span class="chip-text">${app.syncEnabled ? "Synced" : "Unsynced"}</span>
     </button>
+    <span class="top-chip online-chip ${app.online ? "is-on" : "is-off"}" title="${app.online ? "Connected to your Harmonia backend" : "Offline from your backend"}">
+      ${icon(app.online ? "wifi" : "wifiOff", "", 16)}<span class="chip-text">${app.online ? "Online" : "Offline"}</span>
+    </span>
     <button type="button" class="top-chip stage-chip ${app.stageVisible ? "is-active" : ""}" data-action="toggle:stage" aria-pressed="${app.stageVisible}" title="Toggle the Resonance stage">
       ${icon("visualizer", "", 17)}<span class="chip-text">Stage</span>
     </button>
@@ -197,7 +213,7 @@ export function updateStage(app: App): void {
   if (info) {
     if (track) {
       info.innerHTML = `
-        <div class="stage-context">${pb?.context?.title ? `Playing from <button type="button" class="link-subtle" data-action="open:context" data-uri="${esc(pb.context.uri)}" data-kind="${esc(pb.context.kind)}">${esc(pb.context.title)}</button>` : remote ? `Playing on ${esc(pb?.owner_device_name ?? "another device")}` : "On this PC"}</div>
+        <div class="stage-context">${pb?.context?.title ? `Playing from <button type="button" class="link-subtle" data-action="open:context" data-uri="${esc(pb.context.uri)}" data-kind="${esc(pb.context.kind)}">${esc(pb.context.title)}</button>` : remote ? `Playing on ${esc(pb?.owner_device_name ?? "another device")}` : app.syncEnabled ? "On this PC" : "Unsynced · On this PC"}</div>
         <div class="stage-title-row">
           <h1 class="stage-title" title="${esc(track.title)}">${esc(track.title)}</h1>
           <button type="button" class="icon-btn stage-heart ${saved ? "is-liked" : ""}" data-action="toggle:saved" data-uri="${esc(track.uri)}" aria-label="${saved ? "Remove from Liked songs" : "Save to Liked songs"}" aria-pressed="${saved}">${icon(saved ? "heartFilled" : "heart", "", 21)}</button>
@@ -210,7 +226,7 @@ export function updateStage(app: App): void {
           <div class="stage-time-row"><span data-el="elapsed">${fmtTime(pos)}</span><span>${fmtTime(dur)}</span></div>
         </div>`;
     } else {
-      info.innerHTML = `<div class="stage-context">On this PC</div><h1 class="stage-title is-idle">Nothing is playing yet.</h1><p class="stage-empty-copy">Choose something from your library, or play from your phone.</p>`;
+      info.innerHTML = `<div class="stage-context">${app.syncEnabled ? "On this PC" : "Unsynced · On this PC"}</div><h1 class="stage-title is-idle">Nothing is playing yet.</h1><p class="stage-empty-copy">${app.syncEnabled ? "Choose something from your library, or play from your phone." : "Devices are unsynced. Play something here, or sync devices to share one session."}</p>`;
     }
   }
   if (controls) {
@@ -259,7 +275,7 @@ export function updateStage(app: App): void {
 }
 
 export function syncChip(online: boolean): string {
-  return `${icon(online ? "wifi" : "wifiOff", "", 16)}<span class="chip-text">${online ? "Synced" : "Offline"}</span>`;
+  return `${icon(online ? "wifi" : "wifiOff", "", 16)}<span class="chip-text">${online ? "Online" : "Offline"}</span>`;
 }
 
 export { platformIcon };

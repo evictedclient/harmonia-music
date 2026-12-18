@@ -121,6 +121,13 @@ best-effort Spotify pause request.
 | POST | `/v1/player/queue` | `{device_id?,uri}` | `204` |
 | GET | `/v1/history` | `?limit=50&offset=0` | `HistoryPage {entries,total}` |
 | DELETE | `/v1/history` | — | `204` |
+| PUT | `/v1/sync/mode` | `{enabled}` | `SyncSettings {sync_enabled,playback_device_id}` |
+| PUT | `/v1/sync/device` | `{device_id}` | `SyncSettings` |
+| GET | `/v1/library/tracks` | — | `LibraryTracksResponse {tracks,total}` |
+| POST | `/v1/library/tracks` | `?title=&artist=&album=&filename=` with raw audio body (max 40 MiB) | `201 LibraryTrack` |
+| DELETE | `/v1/library/tracks/{id}` | — | `204` |
+| GET | `/v1/library/tracks/{id}/audio` | optional `Range: bytes=start-end` | audio bytes (`200`/`206`/`416`) |
+| GET | `/v1/library/tracks/{id}/visualizer` | — | baked visualizer binary (`HMLV` v1) |
 | GET | `/v1/ws` (WebSocket upgrade) | — | WebSocket |
 
 Notes:
@@ -174,6 +181,47 @@ with the `qrcode` crate (SVG renderer, no external image fetch). Never log
   link yet, the returned `TokenPair.spotify` is `null`; the app directs the
   user to connect Spotify.
 
+### Sync mode and playback device
+
+- `PUT /v1/sync/mode {"enabled": false}` turns the shared session off for the
+  whole account: each device plays its own music independently. Turning it
+  back on publishes a clean idle shared snapshot first (if any existed), so
+  stale playback never reappears. Both devices learn the change from a
+  broadcast `sync_state`.
+- `PUT /v1/sync/device {"device_id": "..."}` chooses which signed-in device
+  plays the shared session while synced (`404 not_found` for a device outside
+  the account). Changing to a different device clears the shared snapshot
+  (idle snapshot broadcast, revision increments) and updates `playback_device_id`;
+  the chosen device then publishes its own playback.
+- `SyncSettings` is `{"sync_enabled": true, "playback_device_id": "uuid" | null}`.
+
+### Server music library
+
+- Uploads are account-scoped and need `Authorization: Bearer hmn_at_...`.
+  `POST /v1/library/tracks` takes a raw audio body with `title`, optional
+  `artist`/`album` and `filename` query parameters. Supported extensions:
+  `mp3`, `m4a`, `mp4`, `wav`, `flac`; files are limited to 40 MiB and 60
+  minutes. The server decodes the audio, computes baked visualiser frames,
+  then returns `201 LibraryTrack`:
+  `{id, uri:"library:<id>", title, artist, album, duration_ms, size_bytes,
+  format, mime_type, sample_rate, visualizer_fps:30, visualizer_frames,
+  created_at, uploaded_by_device_name}`. Invalid or unsupported audio returns
+  `422 validation_error`; an oversized body returns `413 too_large`.
+- `GET /v1/library/tracks/{id}/audio` returns the audio with
+  `Accept-Ranges: bytes`. A single `Range: bytes=start-end`, `bytes=start-` or
+  `bytes=-suffix` returns `206 partial_content` with `Content-Range` and
+  `Content-Length`; an unsatisfiable range returns `416` with
+  `Content-Range: bytes */<total>`.
+- `GET /v1/library/tracks/{id}/visualizer` returns the baked frame file
+  (`application/octet-stream`, `Cache-Control: private, max-age=3600`,
+  `X-Harmonia-Visualizer: baked-v1`). Format (`HMLV` v1, little-endian):
+  20-byte header `HMLV`, version u8 (1), fps u8 (30), bands u8 (64),
+  waveform u8 (128), frame_count u32, duration_ms u32, sample_rate u32; then
+  each frame is 196 bytes: 64 band bytes (`u8 / 255`), 128 waveform bytes
+  (`i8 / 127`), rms u8, peak u8, energy u8, flags u8 (bit 0 = beat). Frames
+  are produced with the same analyser settings as live desktop frames.
+- Songs and files are isolated per account; other accounts get `404`.
+
 ### Settings document
 
 `HarmoniaSettings` (all fields optional on decode, defaults shown):
@@ -220,7 +268,7 @@ client                                  server
 ```json
 {"type":"hello","protocol_version":1,"server_time":1789996400000,"account":{...},"spotify":{...},"current_device":{...},"devices":[...],"latest_revision":12}
 {"type":"pong","nonce":7}
-{"type":"sync_state","playback":{...PlaybackSnapshot|null...},"playback_revision":12,"settings":{...HarmoniaSettings...},"settings_updated_at":1789996300000}
+{"type":"sync_state","playback":{...PlaybackSnapshot|null...},"playback_revision":12,"settings":{...HarmoniaSettings...},"settings_updated_at":1789996300000,"sync_enabled":true,"playback_device_id":"pc-uuid"}
 {"type":"playback_snapshot","snapshot":{...}}
 {"type":"playback_command","command_id":"c-1","from_device_id":"phone-uuid","from_device_name":"iPhone","command":{"action":"set_volume","volume":42}}
 {"type":"command_ack","command_id":"c-1","ok":true,"error":null}
@@ -258,24 +306,34 @@ Server rules:
   `playback_snapshot` to every other connection, remember the sender as
   playback owner. Send `playback_snapshot` to the sender too only if needed
   for reconciliation; clients must tolerate receiving their own snapshot.
-  Recommended: broadcast to all except sender.
+  Recommended: broadcast to all except sender. While `sync_enabled` is false
+  the message is ignored (devices play independently). While synced, only
+  the chosen `playback_device_id` may publish; if no device is chosen yet the
+  publisher becomes the chosen device (sync_state is rebroadcast).
+- On `remote_command` with sync disabled: reply `command_ack {ok:false,
+  error:"sync_disabled"}`. While synced, a missing target resolves to
+  `playback_device_id` (or the stored snapshot owner).
 - On `settings_update`: sanitize, store, increment settings timestamp, send
   `settings_snapshot` to all *other* connections. (Sender already has it.)
-- On `history_append`: validate track fields (uri starts with `spotify:track:`
-  or `local:`; title ≤ 300 chars), stamp owner from connection, store, reply
+- On `history_append`: validate track fields (uri starts with `spotify:track:`,
+  `local:` or `library:`; title ≤ 300 chars), stamp owner from connection, store, reply
   `history_stored`. Do not broadcast the full entry (clients refetch REST).
 - On `visualizer_watch {active}`: register or remove this connection in the
   account's watcher set. When the aggregate `any watcher active` value changes,
   broadcast `visualizer_watch_state` to the account's other connections. A
   new connection receives `visualizer_watch_state {active:true}` only if a
-  watcher is already active.
+  watcher is already active. While sync is disabled, `active:true` is answered
+  with `visualizer_watch_state {active:false}` and no watcher is registered.
 - On `visualizer_frame {frame}`: validate exactly 64 finite `bands` in `0..=1`,
   128 finite `waveform` values in `-1..=1`, finite `rms`/`peak`/`energy` in
   `0..=1`, `sample_rate <= 192000`, and (if present) boolean `beat`. Relay as
   `visualizer_frame` (with sender device id/name and `sent_at_ms` stamped by
   the server) only to active watcher connections of the same account, never
   back to the sender. Frames are drop-only above 45/s, are not stored, and
-  never include audio samples. Invalid frames get `bad_request`.
+  never include audio samples. Invalid frames get `bad_request`. Frames are
+  silently dropped while sync is disabled or when a different device is the
+  chosen playback device. Uploaded library songs do not use the live relay:
+  their visualizer data is baked on upload and served over REST.
 - On `remote_command`: validate `command_id` 1..=64 chars. If no target, use
   the account's last playback owner; if none or target offline → send
   `command_ack {ok:false,error:"target_offline"}`. If target is the sender →

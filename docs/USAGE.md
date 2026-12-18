@@ -31,6 +31,41 @@ has **Play / Pause** and **Quit Harmonia**. Quit stops Soloist and exits
 Harmonia. Launching Harmonia again while it is hidden brings the existing
 window back instead of starting a second copy.
 
+### Sync, playback device and server songs
+
+- **Sync / Unsync**: the top bar has a **Synced / Unsynced** button (also in
+  the rail footer and the Devices modal). Click it to switch between one
+  shared playback session and independent playback. The same button is in
+  the iPhone Now Playing screen and on the iPhone Devices tab. Both devices
+  show the same mode.
+- **Choose the playback device**: while synced, a device picker in the top
+  bar and a **Sync** section in the Devices modal list your signed-in devices
+  (this PC and your iPhone). Pick **Play from here** on the device that should
+  play. The chosen device plays; the other device shows the shared track and
+  its controls send commands to it. Switching to the iPhone pauses Soloist;
+  switching back to this PC pauses the iPhone's own playback and returns to
+  your Soloist state.
+- **Unsynced**: when you click **Unsync**, each device plays its own music.
+  This PC keeps playing through Soloist and the iPhone can play its own
+  local files or server songs at the same time. Remote commands and the live
+  visualiser relay are off while unsynced.
+- **Harmonia library (server songs)**: on the iPhone open **Library →
+  Harmonia library** (or **Devices → Harmonia library**). Tap **Upload songs**
+  and pick MP3, M4A, WAV or FLAC files from Files. Each upload is saved on your
+  Harmonia server (up to 40 MiB and 60 minutes per song); the server computes
+  visualiser frames when the upload finishes. Tap a song to play it on the
+  iPhone; it downloads once and plays without the PC, Spotify or a synced
+  session. Lock-screen controls work. The trash button deletes the song,
+  its audio and its baked visuals from the server.
+- **Baked visuals**: server songs show **Baked visuals · Harmonia library**
+  in Now Playing. The iPhone fetches the saved frames from the server and
+  plays them in step with the song, so visuals work even when the PC is off
+  or unsynced. Local files still use live on-device FFT visuals; when the PC
+  plays the shared session, its live visuals still mirror to the iPhone.
+- On the iPhone, if the PC is currently the chosen playback device, tapping
+  a local file or server song switches the playback device to this iPhone
+  first. If you are unsynced, tapping a song just plays it on this iPhone.
+
 ### Finding music
 
 - **Search**: type in the top bar and press Enter, or use `/` or `Ctrl+K`.

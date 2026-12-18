@@ -37,6 +37,7 @@ import type {
   SoloistConfigInput,
   SoloistStatus,
   SpectrumFrame,
+  SyncSettings,
   ToastItem,
   Track,
   UpdateInfo,
@@ -107,7 +108,7 @@ function snapshotShape(s: PlaybackSnapshot | null): string {
 
 export class App {
   bridge!: Bridge;
-  version = "0.2.7";
+  version = "0.3.0";
   auth!: AuthState;
   settings!: HarmoniaSettings;
   soloist!: SoloistStatus;
@@ -116,6 +117,9 @@ export class App {
   online = false;
   localDeviceId: string | null = null;
   localDeviceName = "This PC";
+  syncEnabled = true;
+  playbackDeviceId: string | null = null;
+  syncBusy = false;
   devices: DeviceSummary[] = [];
   connectDevices: ConnectDevice[] = [];
   connectLoading = false;
@@ -262,6 +266,8 @@ export class App {
     this.online = boot.online;
     this.localDeviceId = boot.local_device_id;
     this.localDeviceName = boot.local_device_name || "This PC";
+    this.syncEnabled = boot.sync_enabled ?? true;
+    this.playbackDeviceId = boot.playback_device_id ?? null;
     this.devices = boot.auth.device ? [boot.auth.device] : [];
     this.applySnapshot(boot.playback, true);
     this.applyVisualizerConfig();
@@ -317,6 +323,9 @@ export class App {
     await on<{ online: boolean; message: string | null }>("sync://status", (status) => {
       this.online = status.online;
       this.updateChrome();
+    });
+    await on<SyncSettings>("sync://settings", (settings) => {
+      this.applySyncSettings(settings);
     });
     await on<SpectrumFrame>("visualizer://frame", (frame) => {
       this.engine.setFrame(frame);
@@ -411,6 +420,9 @@ export class App {
 
   private resetCaches(): void {
     this.resetData();
+    this.syncEnabled = true;
+    this.playbackDeviceId = null;
+    this.syncBusy = false;
     this.devices = [];
     this.connectDevices = [];
     this.pairing = null;
@@ -1644,6 +1656,72 @@ export class App {
 
   // --------------------------------------------------------------- overlays
 
+  // ------------------------------------------------------------ sync mode
+
+  applySyncSettings(settings: SyncSettings): void {
+    this.syncEnabled = settings.sync_enabled;
+    this.playbackDeviceId = settings.playback_device_id;
+    this.renderSyncUi();
+  }
+
+  /// Effective device that plays the shared session while synced.
+  effectivePlaybackDeviceId(): string | null {
+    return this.playbackDeviceId ?? this.playback?.owner_device_id ?? this.localDeviceId;
+  }
+
+  playbackDeviceName(deviceId: string | null): string {
+    if (!deviceId) return this.localDeviceName;
+    if (deviceId === this.localDeviceId) return this.localDeviceName;
+    return this.devices.find((d) => d.id === deviceId)?.name ?? this.playback?.owner_device_name ?? "Device";
+  }
+
+  async toggleSync(): Promise<void> {
+    if (!this.auth?.signed_in || this.syncBusy) return;
+    this.syncBusy = true;
+    this.renderSyncUi();
+    try {
+      const settings = await this.bridge.syncSetEnabled(!this.syncEnabled);
+      this.applySyncSettings(settings);
+      this.toast(
+        "success",
+        settings.sync_enabled
+          ? "Devices synced. Choose where music plays."
+          : "Devices unsynced. Each device plays on its own.",
+      );
+    } catch (error) {
+      this.toast("error", normalizeError(error).message);
+    } finally {
+      this.syncBusy = false;
+      this.renderSyncUi();
+    }
+  }
+
+  async choosePlaybackDevice(deviceId: string): Promise<void> {
+    if (!deviceId || this.syncBusy) return;
+    this.syncBusy = true;
+    this.renderSyncUi();
+    try {
+      const settings = await this.bridge.syncSetDevice(deviceId);
+      this.applySyncSettings(settings);
+      this.toast("info", `Playback device: ${this.playbackDeviceName(deviceId)}`);
+    } catch (error) {
+      this.toast("error", normalizeError(error).message);
+    } finally {
+      this.syncBusy = false;
+      this.renderSyncUi();
+    }
+  }
+
+  private renderSyncUi(): void {
+    if (!this.workspaceMounted()) return;
+    this.renderTopbar();
+    this.renderRail();
+    this.renderDock();
+    updateStage(this);
+    this.updateStageOverlayIfOpen();
+    if (this.devicesOpen) this.renderModalHost();
+  }
+
   openDevices(): void {
     this.devicesOpen = true;
     this.settingsOpen = false;
@@ -2459,6 +2537,10 @@ export class App {
         return;
       }
     }
+    if (target instanceof HTMLSelectElement && target.dataset.select === "playback-device") {
+      void this.choosePlaybackDevice(target.value);
+      return;
+    }
     if (target instanceof HTMLSelectElement && target.dataset.setting) {
       void this.setSetting(target.dataset.setting, target.value);
     }
@@ -2738,6 +2820,12 @@ export class App {
         break;
       case "player:queue":
         this.openQueue();
+        break;
+      case "sync:toggle":
+        await this.toggleSync();
+        break;
+      case "sync:device":
+        if (ds.id) await this.choosePlaybackDevice(ds.id);
         break;
       case "toggle:lyrics":
         this.toggleLyrics();

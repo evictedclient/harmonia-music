@@ -268,6 +268,8 @@ struct RouteDestination: View {
             LikedSongsView()
         case .localFiles:
             LocalLibraryView()
+        case .serverLibrary:
+            ServerLibraryView()
         case .settings:
             SettingsView()
         }

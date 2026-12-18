@@ -241,6 +241,37 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
   to the release page and `.ipa` download; the user reinstalls over the app
   with SideStore, AltStore or Sideloadly and keeps local data.
 
+### Device sync, playback device and server songs
+- The account has a sync mode (`sync_enabled`) and a chosen playback device
+  (`playback_device_id`). Sync / Unsync buttons in the desktop top bar/Devices
+  modal and the iPhone Now Playing/Devices tab call `PUT /v1/sync/mode`;
+  choosing the PC or the iPhone calls `PUT /v1/sync/device`. The backend
+  broadcasts `sync_state` with both fields to every device.
+- While synced, only the chosen device may publish `playback_state`; the other
+  device shows that snapshot and sends `remote_command`. Changing the chosen
+  device broadcasts an idle snapshot so the newly chosen device can publish
+  its own state; the old device pauses (desktop pauses Soloist; iPhone stops
+  its own players). While unsynced, the backend ignores `playback_state`,
+  answers `remote_command` with `sync_disabled` and does not relay live
+  visualizer frames; each device plays its own music.
+- Server music library: the iPhone uploads audio over `POST /v1/library/tracks`
+  (raw body, max 40 MiB, MP3/M4A/MP4/WAV/FLAC). The backend streams the upload
+  to `<library_dir>/<account_id>/<id>.<ext>` (default `library` next to the
+  SQLite file, `/data/library` in Docker), decodes it with Symphonia in a
+  blocking worker, mixes to mono PCM and feeds the shared `harmonia-audio`
+  `Analyzer` at a fixed 30 fps schedule (2048-sample silent prime, then chunks
+  of `rate / 30` samples). Frames are quantised to the `HMLV` v1 binary
+  (20-byte header + 196 bytes per frame: 64 bands u8, 128 waveform i8,
+  rms/peak/energy u8, beat flag). The iPhone decodes it in `BakedVisualizer`
+  and drives the visualiser from the playback position at 30 fps, so server
+  songs show visuals without a PC or sync. Audio streams from
+  `GET /v1/library/tracks/{id}/audio` with Range support; the iPhone downloads
+  a song once into its cache and plays it with AVPlayer.
+- Phone-owned server songs publish the same `PlaybackSnapshot` shape
+  (`source: local`, `track.uri: library:<id>`, context kind `library`) and
+  accept remote play/pause/next/previous/seek/volume commands when the iPhone
+  is the chosen playback device.
+
 ### Handoff and independent mobile playback
 - The backend proxies `GET /v1/player/devices` and
   `POST /v1/playback/handoff` (`PUT /me/player` transfer) so a phone can move
@@ -265,12 +296,14 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
 | `oauth_states` | state hash, PKCE verifier (encrypted or short-lived), flow (device/mobile), return info, expires_at, consumed_at. |
 | `device_codes` | device_code_hash, user_code, device_name, platform, status, approved_account_id, expires_at, interval_secs, last_polled_at. |
 | `pairing_sessions` | id, account_id, secret_hash, created_by_device_id, expires_at, claimed_at, claimed_by_device_id, cancelled_at. |
-| `sync_state` | account_id PK, playback_json, playback_revision, settings_json, settings_updated_at. |
+| `sync_state` | account_id PK, playback_json, playback_revision, settings_json, settings_updated_at, sync_enabled (default 1), playback_device_id. |
+| `library_tracks` | id, account_id, title, artist, album, file_name, format, mime_type, size_bytes, duration_ms, sample_rate, visualizer_fps, visualizer_frames, uploaded_by_device_id, uploaded_by_device_name, created_at. |
 | `history` | id, account_id, owner_device_id, owner_device_name, played_at, track_json. |
 | `mobile_exchange_codes` | code_hash, account_id, device_name, expires_at, consumed_at. |
 
-SQLite runs in WAL mode with foreign keys and a busy timeout. The DB file is
-the only persistent volume (`/data/harmonia.db`); backups are a file copy.
+SQLite runs in WAL mode with foreign keys and a busy timeout. The persistent
+volume is `/data`: it holds `harmonia.db` and `library/` (uploaded audio and
+baked visualizer files). Back up the whole volume (see `docs/DEPLOYMENT.md`).
 
 ## Security model
 
@@ -292,7 +325,14 @@ the only persistent volume (`/data/harmonia.db`); backups are a file copy.
 - Desktop secrets (device token, Soloist key) live in Windows Credential
   Manager through the `keyring` crate, never in settings JSON.
 - iOS tokens live in the Keychain (own app only, no access groups).
-- Visualiser audio stays in RAM in the capture thread; no files are written.
+- Visualiser audio stays in RAM in the capture thread; live relay frames are
+  never stored. Uploaded library songs are stored on the server on purpose
+  (the user's own files) under `/data/library/<account_id>/`; audio streaming,
+  visualizer downloads and deletes all check the bearer token and account id,
+  so one account cannot read another account's library.
+- Library uploads are capped at 40 MiB and 60 minutes; text metadata is
+  length-checked and control characters are rejected; the body is streamed
+  to disk and aborted as soon as the limit is crossed.
 - `.ipa` is unsigned; signing happens locally with the user's own Apple ID in
   SideStore/AltStore/Sideloadly.
 

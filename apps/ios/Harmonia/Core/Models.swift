@@ -7,7 +7,7 @@ enum HarmoniaAppVersion {
     static let string: String = {
         let raw = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "0.2.7" : trimmed
+        return trimmed.isEmpty ? "0.3.0" : trimmed
     }()
 }
 
@@ -218,6 +218,55 @@ struct HistoryEntry: Codable, Equatable, Identifiable {
 struct HistoryPage: Codable, Equatable {
     let entries: [HistoryEntry]
     let total: UInt64
+}
+
+// MARK: - Server music library & sync settings
+
+/// A song uploaded to the Harmonia server (`uri` is `library:<id>`).
+struct LibraryTrack: Codable, Equatable, Identifiable {
+    let id: String
+    let uri: String
+    let title: String
+    let artist: String
+    let album: String
+    let duration_ms: UInt64
+    let size_bytes: UInt64
+    let format: String
+    let mime_type: String
+    let sample_rate: UInt32
+    let visualizer_fps: UInt32
+    let visualizer_frames: UInt32
+    let created_at: Int64
+    let uploaded_by_device_name: String?
+
+    var artistLine: String { artist.isEmpty ? "Harmonia library" : artist }
+    var albumLine: String { album.isEmpty ? "Harmonia library" : album }
+    var durationMsInt: Int { Int(min(duration_ms, UInt64(Int.max))) }
+
+    func asTrack() -> Track {
+        Track(
+            id: id,
+            uri: uri,
+            title: title,
+            artists: [ArtistRef(id: "library-artist-\(id)", name: artistLine)],
+            album: AlbumRef(id: "library-album-\(id)", name: albumLine, cover_url: nil),
+            cover_url: nil,
+            duration_ms: duration_ms,
+            explicit: false,
+            preview_url: nil,
+            is_playable: true
+        )
+    }
+}
+
+struct LibraryTracksResponse: Codable, Equatable {
+    let tracks: [LibraryTrack]
+    let total: UInt32
+}
+
+struct SyncSettingsResponse: Codable, Equatable {
+    let sync_enabled: Bool
+    let playback_device_id: String?
 }
 
 // MARK: - Connect devices
@@ -556,6 +605,8 @@ struct SyncStateMessage: Equatable {
     let playback_revision: UInt64
     let settings: HarmoniaSettings
     let settings_updated_at: Int64
+    let sync_enabled: Bool
+    let playback_device_id: String?
 }
 
 enum ServerMessage: Equatable {
@@ -603,7 +654,9 @@ enum ServerMessage: Equatable {
                 playback: envelope.playback,
                 playback_revision: envelope.playback_revision ?? 0,
                 settings: (envelope.settings ?? HarmoniaSettings()).sanitized(),
-                settings_updated_at: envelope.settings_updated_at ?? 0
+                settings_updated_at: envelope.settings_updated_at ?? 0,
+                sync_enabled: envelope.sync_enabled ?? true,
+                playback_device_id: envelope.playback_device_id
             ))
         case "playback_snapshot":
             guard let snapshot = envelope.snapshot else { return .unknown("malformed_snapshot") }
@@ -690,6 +743,8 @@ private struct ServerEnvelope: Decodable {
     let active: Bool?
     let code: String?
     let message: String?
+    let sync_enabled: Bool?
+    let playback_device_id: String?
 }
 
 // MARK: - WebSocket client messages

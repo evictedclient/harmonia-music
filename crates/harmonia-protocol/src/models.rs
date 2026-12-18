@@ -687,6 +687,71 @@ pub struct HistoryPage {
 }
 
 // ---------------------------------------------------------------------------
+// Sync mode and chosen playback device
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncModeRequest {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncDeviceRequest {
+    /// Device id that should be the shared playback device while synced.
+    pub device_id: String,
+}
+
+/// Account sync controls shared by the desktop app and the iPhone app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncSettings {
+    /// True while devices share one playback session.
+    pub sync_enabled: bool,
+    /// Device chosen to play the shared session (PC or iPhone).
+    #[serde(default)]
+    pub playback_device_id: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Server music library (uploaded songs + baked visualiser data)
+// ---------------------------------------------------------------------------
+
+/// A song uploaded to the Harmonia server. Its `uri` is `library:<id>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryTrack {
+    pub id: String,
+    pub uri: String,
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    pub duration_ms: u64,
+    pub size_bytes: u64,
+    /// Lower-case container extension: `mp3`, `m4a`, `mp4`, `wav`, `flac`.
+    pub format: String,
+    pub mime_type: String,
+    pub sample_rate: u32,
+    /// Frames per second of the baked visualiser data.
+    pub visualizer_fps: u32,
+    pub visualizer_frames: u32,
+    pub created_at: i64,
+    #[serde(default)]
+    pub uploaded_by_device_name: Option<String>,
+}
+
+impl LibraryTrack {
+    pub fn uri_for(id: &str) -> String {
+        format!("library:{id}")
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryTracksResponse {
+    pub tracks: Vec<LibraryTrack>,
+    pub total: u32,
+}
+
+// ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
 

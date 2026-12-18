@@ -191,11 +191,11 @@ export function updateStageOverlay(app: App): void {
       const saved = app.isSaved(track.uri);
       const remote = Boolean(app.localDeviceId && pb && pb.owner_device_id !== app.localDeviceId);
       info.innerHTML = `
-        <div class="stage-context">${pb?.context?.title ? `Playing from ${esc(pb.context.title)}` : remote ? `Playing on ${esc(pb?.owner_device_name ?? "another device")}` : "On this PC"}</div>
+        <div class="stage-context">${pb?.context?.title ? `Playing from ${esc(pb.context.title)}` : remote ? `Playing on ${esc(pb?.owner_device_name ?? "another device")}` : app.syncEnabled ? "On this PC" : "Unsynced · On this PC"}</div>
         <div class="so-title-row"><h1 class="so-title">${esc(track.title)}</h1><button type="button" class="icon-btn ${saved ? "is-liked" : ""}" data-action="toggle:saved" data-uri="${esc(track.uri)}" aria-label="${saved ? "Remove from Liked songs" : "Save to Liked songs"}" aria-pressed="${saved}">${icon(saved ? "heartFilled" : "heart", "", 23)}</button></div>
         <div class="so-artists">${track.artists.map((a) => `<button type="button" class="link-subtle" data-action="open:artist" data-id="${esc(a.id)}">${esc(a.name)}</button>`).join('<span class="slash">/</span>')}</div>`;
     } else {
-      info.innerHTML = `<div class="stage-context">On this PC</div><h1 class="so-title is-idle">Nothing is playing yet.</h1><p class="stage-empty-copy">Choose something from your library, or play from your phone.</p>`;
+      info.innerHTML = `<div class="stage-context">${app.syncEnabled ? "On this PC" : "Unsynced · On this PC"}</div><h1 class="so-title is-idle">Nothing is playing yet.</h1><p class="stage-empty-copy">${app.syncEnabled ? "Choose something from your library, or play from your phone." : "Devices are unsynced. Play something here, or sync devices to share one session."}</p>`;
     }
   }
   if (controls) {
@@ -443,6 +443,17 @@ function deviceRow(app: App, d: DeviceSummary): string {
   </div>`;
 }
 
+function playbackDeviceRow(app: App, d: DeviceSummary): string {
+  const current = d.is_current || d.id === app.localDeviceId;
+  const selected = app.effectivePlaybackDeviceId() === d.id;
+  const label = d.platform === "ios" ? "iPhone" : current ? "This PC" : d.platform === "macos" ? "Mac" : esc(d.platform);
+  return `<button type="button" class="choose-row playback-device-row ${selected ? "is-active" : ""}" data-action="sync:device" data-id="${esc(d.id)}" aria-pressed="${selected}" ${app.syncBusy ? "disabled" : ""}>
+    <span class="device-icon">${icon(platformIcon(d.platform), "", 20)}</span>
+    <span class="choose-meta"><strong>${esc(d.name)}${current ? ' <span class="badge-soft">This PC</span>' : ""}</strong><small><i class="online-dot ${d.online ? "is-on" : ""}"></i>${d.online ? "Online" : "Offline"} / ${esc(label)}</small></span>
+    ${selected ? '<span class="badge-live">Playing from</span>' : `<span class="playback-device-pick-label">${app.syncBusy ? "…" : "Play from here"}</span>`}
+  </button>`;
+}
+
 function pairingPanel(app: App): string {
   if (app.pairingClaimed && !app.pairing) {
     return `<div class="pairing-success">
@@ -491,6 +502,11 @@ export function renderDevicesModal(app: App): string {
           ${pairingPanel(app)}
         </section>
         <div class="devices-side">
+          <section class="devices-section sync-section">
+            <div class="section-head"><h3>Sync</h3><button type="button" class="btn ${app.syncEnabled ? "btn-secondary" : "btn-primary"} btn-sm" data-action="sync:toggle" aria-pressed="${app.syncEnabled}" ${app.syncBusy ? "disabled" : ""}>${icon(app.syncEnabled ? "wifiOff" : "cast", "", 14)} ${app.syncBusy ? "Saving…" : app.syncEnabled ? "Unsync devices" : "Sync devices"}</button></div>
+            <p class="devices-hint">${app.syncEnabled ? "Devices share one playback session. Choose which device plays it; the other device controls it." : "Devices are unsynced. This PC and your iPhone can play different songs at the same time."}</p>
+            ${app.syncEnabled ? `<div class="playback-device-list" role="group" aria-label="Playback device">${devices.length ? devices.map((d) => playbackDeviceRow(app, d)).join("") : `<p class="queue-empty">No linked devices yet.</p>`}</div>` : ""}
+          </section>
           <section class="devices-section">
             <div class="section-head"><h3>Your devices</h3><span class="section-count">${devices.length}</span></div>
             <p class="devices-hint">Every device signs in separately. Signing out on one device never signs out the others, and it pauses playback.</p>

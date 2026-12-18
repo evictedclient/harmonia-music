@@ -284,6 +284,44 @@
 .sync-chip.is-off .icon { color: var(--lantern); }
 .sync-chip.is-off { color: var(--shell-soft); }
 
+.rail-online {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fog);
+}
+
+.rail-online.is-on { color: var(--shell-soft); }
+
+.sync-device-pick {
+  display: inline-flex;
+  align-items: center;
+}
+
+.sync-device-pick select {
+  height: 36px;
+  max-width: 190px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--shell);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sync-device-pick select:hover { background: var(--fill-soft); }
+.sync-device-pick select:disabled { opacity: 0.6; cursor: default; }
+.sync-device-pick option { background: #0b2029; color: #f4eddf; }
+
+.top-chip.online-chip.is-on .icon { color: var(--tidal); }
+.top-chip.online-chip.is-off .icon { color: var(--lantern); }
+
 .rail-account {
   display: flex;
   align-items: center;

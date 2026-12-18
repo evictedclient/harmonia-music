@@ -1223,6 +1223,43 @@
   max-width: 52ch;
 }
 
+.sync-section .section-head {
+  align-items: center;
+  gap: 10px;
+}
+
+.playback-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.playback-device-row {
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 10px 4px;
+}
+
+.playback-device-row.is-active {
+  background: rgba(98, 224, 207, 0.06);
+}
+
+.playback-device-row .choose-meta small {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fog);
+  font-size: 11px;
+}
+
+.playback-device-pick-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--fog);
+  white-space: nowrap;
+}
+
 .device-list,
 .connect-list {
   display: flex;

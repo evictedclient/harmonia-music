@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 harmonia-protocol.workspace = true
 harmonia-spotify.workspace = true
+harmonia-audio.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
@@ -36,6 +37,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
+symphonia = { version = "0.5.4", default-features = false, features = ["aac", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 
 [dev-dependencies]
 tokio-tungstenite.workspace = true

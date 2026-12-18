@@ -187,13 +187,21 @@ struct SettingsView: View {
 
     private var playbackSection: some View {
         settingsSection(title: "Playback & sync") {
+            infoRow(title: "Device sync", value: model.syncEnabled ? "Synced" : "Unsynced")
+            infoRow(
+                title: "Playback device",
+                value: model.syncEnabled
+                    ? (model.devices.first(where: { $0.id == model.effectivePlaybackDeviceId })?.name ?? model.ownerLabel)
+                    : "Independent"
+            )
             infoRow(title: "Playback owner", value: model.ownerLabel)
-            infoRow(title: "Server sync", value: model.wsConnected ? "Connected" : "Offline")
+            infoRow(title: "Server connection", value: model.wsConnected ? "Online" : "Offline")
             infoRow(
                 title: "Spotify Connect target",
                 value: model.connectTarget?.name ?? "Not selected"
             )
             infoRow(title: "Local files", value: "\(model.localPlayer.tracks.count) on this iPhone")
+            infoRow(title: "Server songs", value: "\(model.serverTracks.count) in Harmonia library")
             Button {
                 Task {
                     await model.refreshConnectDevices(showErrors: true)

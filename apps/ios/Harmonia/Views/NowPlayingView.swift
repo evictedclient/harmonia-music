@@ -79,6 +79,7 @@ struct NowPlayingView: View {
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 18) {
                             topBar
+                            syncBar
                             porthole(track)
                             trackInfo(track)
                             TimelineView(.periodic(from: Date(), by: 0.5)) { _ in
@@ -114,6 +115,8 @@ struct NowPlayingView: View {
             } else {
                 VStack(spacing: 0) {
                     topBar
+                    syncBar
+                        .padding(.horizontal, ThemeMetrics.screenPadding)
                     Spacer()
                     EmptyStateView(
                         title: "Nothing is playing yet.",
@@ -223,6 +226,81 @@ struct NowPlayingView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Open queue")
         }
+    }
+
+    private var playbackDevices: [DeviceSummary] {
+        if model.devices.isEmpty {
+            if let device = model.session?.device { return [device] }
+            return []
+        }
+        return model.devices
+    }
+
+    /// Sync/Unsync button and, while synced, the device that plays the shared
+    /// session (this iPhone or the PC).
+    private var syncBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Button {
+                    model.toggleSync()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: model.syncEnabled ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.triangle.2.circlepath.circle")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text(model.syncEnabled ? "Synced" : "Unsynced")
+                            .font(HF.semibold(13))
+                    }
+                    .foregroundColor(model.syncEnabled ? .abyss : .shell)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 34)
+                    .background(Capsule(style: .continuous).fill(model.syncEnabled ? Color.lantern : Color.shoal.opacity(0.7)))
+                }
+                .buttonStyle(.plain)
+                .disabled(model.syncBusy)
+                .opacity(model.syncBusy ? 0.6 : 1.0)
+                .accessibilityLabel(model.syncEnabled ? "Unsync devices" : "Sync devices")
+
+                Text(model.syncEnabled ? "Devices share one session" : "Each device plays its own songs")
+                    .font(HF.body(12))
+                    .foregroundColor(.fog)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            if model.syncEnabled, !playbackDevices.isEmpty {
+                HStack(spacing: 8) {
+                    Text("Play from")
+                        .font(HF.caption(11))
+                        .foregroundColor(.fog)
+                    ForEach(playbackDevices) { device in
+                        let selected = model.effectivePlaybackDeviceId == device.id
+                        Button {
+                            model.choosePlaybackDevice(device.id)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: device.platform == "ios" ? "iphone" : "desktopcomputer")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(device.id == model.myDeviceId ? "This iPhone" : device.name)
+                                    .font(HF.semibold(12))
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(selected ? .lantern : .shell)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 30)
+                            .background(Capsule(style: .continuous).fill(Color.abyss.opacity(selected ? 0.55 : 0.25)))
+                            .overlay(Capsule(style: .continuous).strokeBorder(selected ? Color.lantern.opacity(0.6) : Color.hairline, lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.syncBusy)
+                        .accessibilityLabel("Play from \(device.id == model.myDeviceId ? "this iPhone" : device.name)")
+                        .accessibilityAddTraits(selected ? AccessibilityTraits.isSelected : AccessibilityTraits())
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.shoal.opacity(0.42)))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.8))
     }
 
     private func porthole(_ track: Track) -> some View {
@@ -464,6 +542,7 @@ private struct NowPlayingVisualizerStage: View {
 
     private var stageFrame: SpectrumFrame? {
         if model.localPlayer.isActive { return model.localPlayer.spectrum }
+        if model.libraryPlayer.isActive { return feed.frame }
         if model.isRemoteOwner { return feed.frame }
         return nil
     }
@@ -490,19 +569,25 @@ private struct NowPlayingSourceBadge: View {
         model.localPlayer.isActive && model.localPlayer.spectrum != nil
     }
 
+    private var libraryLive: Bool {
+        model.libraryPlayer.isActive && model.bakedVisualizerReady && feed.live
+    }
+
     private var remoteLive: Bool {
         model.isRemoteOwner && feed.live
     }
 
     private var badgeText: String {
         if localLive { return "Live FFT · local file" }
+        if libraryLive { return "Baked visuals · Harmonia library" }
         if remoteLive { return "Live from \(model.ownerLabel)" }
+        if model.libraryPlayer.isActive { return model.bakedVisualizerReady ? "Baked visuals" : "Loading baked visuals…" }
         if model.isRemoteOwner { return "Waiting for PC visuals" }
         return "Ambient visual"
     }
 
     var body: some View {
-        SourceBadge(text: badgeText, live: localLive || remoteLive)
+        SourceBadge(text: badgeText, live: localLive || libraryLive || remoteLive)
     }
 }
 
@@ -514,23 +599,32 @@ private struct NowPlayingVisualizerControls: View {
         model.localPlayer.isActive && model.localPlayer.spectrum != nil
     }
 
+    private var libraryLive: Bool {
+        model.libraryPlayer.isActive && model.bakedVisualizerReady && feed.live
+    }
+
     private var remoteLive: Bool {
         model.isRemoteOwner && feed.live
     }
 
     private var statusText: String {
         if localLive { return "Live FFT · local file" }
+        if libraryLive { return "Baked visuals · Harmonia library" }
         if remoteLive { return "Live from \(model.ownerLabel)" }
+        if model.libraryPlayer.isActive { return model.bakedVisualizerReady ? "Baked visuals" : "Loading baked visuals…" }
         if model.isRemoteOwner { return "Waiting for PC visuals" }
         return "Ambient visual"
     }
 
     private var hintText: String? {
-        if localLive || remoteLive { return nil }
+        if localLive || libraryLive || remoteLive { return nil }
+        if model.libraryPlayer.isActive {
+            return "The server baked this song's visualiser frames when it was uploaded. They play even when your PC is offline or unsynced."
+        }
         if model.isRemoteOwner {
             return "Waiting for live visuals from \(model.ownerLabel). Keep Harmonia open on the PC while it plays; the PC analyses the song audio and sends the spectrum here."
         }
-        return "Ambient visual. iOS does not allow apps to capture Spotify audio. Local files use live FFT visuals on this iPhone; when your PC plays and owns playback, its live visuals mirror here."
+        return "Ambient visual. iOS does not allow apps to capture Spotify audio. Local files use live FFT visuals on this iPhone; Harmonia library songs use visuals baked on your server; when your PC plays, its live visuals mirror here."
     }
 
     var body: some View {

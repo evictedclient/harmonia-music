@@ -7,7 +7,8 @@ use crate::state::{now_ms, HostState};
 use futures_util::{SinkExt, StreamExt};
 use harmonia_protocol::{
     ClientMessage, DeviceAuthStart, DeviceAuthStartRequest, DevicePollResponse, DeviceSummary,
-    ErrorResponse, Platform, RefreshRequest, ServerMessage, TokenPair, MAX_WS_MESSAGE_BYTES,
+    ErrorResponse, Platform, PlayerCommand, RefreshRequest, ServerMessage, TokenPair,
+    MAX_WS_MESSAGE_BYTES,
 };
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
@@ -122,6 +123,8 @@ pub fn clear_auth(state: &HostState, app: &AppHandle, error: Option<String>) {
     audio::clear_requests(state, app);
     state.devices.lock().expect("devices lock poisoned").clear();
     state.emit(app, "devices://changed", Vec::<DeviceSummary>::new());
+    state.reset_sync_state();
+    state.emit(app, "sync://settings", state.sync_settings());
     state.emit(
         app,
         "sync://status",
@@ -223,6 +226,67 @@ pub async fn refresh_session(
 
     let err = parse_error_body(status.as_u16(), &text);
     Err(err)
+}
+
+/// Apply sync mode / chosen playback device locally. When the iPhone is
+/// chosen, Soloist pauses and the desktop stops publishing; when this PC is
+/// chosen again (or sync turns off), the local Soloist snapshot comes back
+/// and is shared when appropriate.
+pub async fn apply_sync_settings(
+    app: &AppHandle,
+    state: &Arc<HostState>,
+    settings: harmonia_protocol::SyncSettings,
+) {
+    let old = state.sync_settings();
+    let local_id = state.local_device_id();
+    let is_local = |device: Option<&str>| match device {
+        None => true,
+        Some(id) => local_id.as_deref() == Some(id),
+    };
+    let chosen_local = is_local(settings.playback_device_id.as_deref());
+    let old_chosen_local = is_local(old.playback_device_id.as_deref());
+    let local_visible = !settings.sync_enabled || chosen_local;
+    let was_local_visible = !old.sync_enabled || old_chosen_local;
+    state.set_sync_controls(app, &settings);
+
+    if settings.sync_enabled && !chosen_local {
+        if was_local_visible && local_id.is_some() {
+            // Another device plays the shared session; quiet Soloist.
+            let _ = state
+                .execute_local_command(&PlayerCommand::Pause)
+                .await;
+        }
+        if was_local_visible {
+            state.set_displayed_playback(app, None);
+        }
+    } else if local_visible && !was_local_visible {
+        // Switching back to this PC (or turning sync off): show local state.
+        let local = state
+            .local_playback
+            .lock()
+            .expect("local playback lock poisoned")
+            .clone();
+        state.set_displayed_playback(app, local.clone());
+        if settings.sync_enabled {
+            if let Some(snapshot) = local {
+                state.publish_local_snapshot(app, snapshot);
+            }
+        }
+    } else if settings.sync_enabled && local_visible && !old.sync_enabled {
+        // Sync just turned on with this PC chosen: share what is playing now.
+        let local = state
+            .local_playback
+            .lock()
+            .expect("local playback lock poisoned")
+            .clone();
+        if let Some(snapshot) = local {
+            let owner_self = local_id.as_deref() == Some(snapshot.owner_device_id.as_str());
+            if owner_self {
+                state.publish_local_snapshot(app, snapshot);
+            }
+        }
+    }
+    audio::reconcile_remote_capture(state, app);
 }
 
 pub async fn ensure_access_token(
@@ -822,8 +886,19 @@ async fn handle_server_message(app: &AppHandle, state: &Arc<HostState>, message:
             playback_revision,
             settings,
             settings_updated_at,
+            sync_enabled,
+            playback_device_id,
         } => {
             state.ws.lock().expect("ws lock poisoned").revision = playback_revision;
+            apply_sync_settings(
+                app,
+                state,
+                harmonia_protocol::SyncSettings {
+                    sync_enabled,
+                    playback_device_id,
+                },
+            )
+            .await;
             if let Some(snapshot) = playback {
                 state.update_playback_remote(app, *snapshot, playback_revision);
                 audio::reconcile_remote_capture(state, app);

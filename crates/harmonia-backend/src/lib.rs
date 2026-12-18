@@ -8,11 +8,13 @@ pub mod crypto;
 pub mod db;
 pub mod error;
 pub mod history;
+pub mod library;
 pub mod pages;
 pub mod pairing;
 pub mod player;
 pub mod ratelimit;
 pub mod state;
+pub mod sync;
 pub mod tokens;
 pub mod ws;
 
@@ -21,7 +23,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::{header, HeaderValue, Request};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::Json;
 use axum::Router;
 use config::Config;
@@ -159,6 +161,23 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/player/repeat", post(player::repeat))
         .route("/v1/player/queue", post(player::add_to_queue))
         .route("/v1/history", get(history::list).delete(history::clear))
+        .route("/v1/sync/mode", put(sync::set_mode))
+        .route("/v1/sync/device", put(sync::set_device))
+        .route(
+            "/v1/library/tracks",
+            get(library::list)
+                .post(library::upload)
+                .layer(DefaultBodyLimit::max(library::MAX_AUDIO_UPLOAD_BYTES + 64 * 1024)),
+        )
+        .route(
+            "/v1/library/tracks/{id}",
+            delete(library::delete),
+        )
+        .route("/v1/library/tracks/{id}/audio", get(library::audio))
+        .route(
+            "/v1/library/tracks/{id}/visualizer",
+            get(library::visualizer),
+        )
         .route("/v1/ws", get(ws::ws_handler))
         .fallback(auth::not_found);
 

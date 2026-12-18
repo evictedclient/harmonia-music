@@ -127,7 +127,8 @@ window and the art, title and controls sit over a quiet lower gradient.
 - Back/forward history buttons (disabled state clear), search input with `/`
   shortcut and placeholder "Search songs, albums, artists, playlists".
   Enter navigates to full Search page. `Ctrl/Cmd+K` also focuses search.
-- Right: sync status icon + text (short), "Stage" toggle, account button
+- Right: playback-device picker while synced, **Synced / Unsynced** button
+  (sync mode), Online/Offline connection chip, "Stage" toggle, account button
   (opens small menu: Spotify profile, Devices, Settings, Sign out).
 
 ### Pages
@@ -291,6 +292,16 @@ The SwiftUI app mirrors the same tokens and type (Syne + Manrope bundled).
 - Device picker: "This iPhone (local files)", "Spotify on this iPhone"
   (official app Connect device), desktops/Soloist, speakers. Handoff buttons
   use `POST /v1/playback/handoff`.
+- Now Playing starts with a compact sync bar: a lantern **Synced** pill (tap
+  to unsync; shoal **Unsynced** pill otherwise), a short mode hint, and while
+  synced a "Play from" row of device chips (This iPhone / PC name, selected
+  chip in lantern). The Devices tab repeats the toggle and device list in its
+  sync card.
+- Library and Devices link to **Harmonia library** (server songs): a gradient
+  header card with a "Baked visuals from your server" badge, Upload songs /
+  Play all buttons, rows with title, artist, album · format, duration and a
+  delete button. Now Playing shows "Baked visuals · Harmonia library" when
+  baked frames play; unsynced devices show no remote-owner hint.
 - Touch targets ≥ 44 px. No hover-dependent controls. Dynamic Type for body.
 
 ## Copy deck (use these, adapt case)

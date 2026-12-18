@@ -87,20 +87,28 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query("CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)")
         .execute(pool)
         .await?;
-    let applied: Option<String> =
-        sqlx::query_scalar("SELECT name FROM _migrations WHERE name = '0001_init'")
-            .fetch_optional(pool)
-            .await?;
-    if applied.is_none() {
-        let mut tx = pool.begin().await?;
-        sqlx::raw_sql(include_str!("../migrations/0001_init.sql"))
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("INSERT INTO _migrations (name, applied_at) VALUES ('0001_init', ?)")
-            .bind(now_ms())
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
+    for (name, sql) in [
+        ("0001_init", include_str!("../migrations/0001_init.sql")),
+        (
+            "0002_sync_and_library",
+            include_str!("../migrations/0002_sync_and_library.sql"),
+        ),
+    ] {
+        let applied: Option<String> =
+            sqlx::query_scalar("SELECT name FROM _migrations WHERE name = ?")
+                .bind(name)
+                .fetch_optional(pool)
+                .await?;
+        if applied.is_none() {
+            let mut tx = pool.begin().await?;
+            sqlx::raw_sql(sql).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO _migrations (name, applied_at) VALUES (?, ?)")
+                .bind(name)
+                .bind(now_ms())
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+        }
     }
     Ok(())
 }

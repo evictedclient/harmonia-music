@@ -71,5 +71,6 @@ pub mod error_codes {
     pub const SPOTIFY_RATE_LIMITED: &str = "spotify_rate_limited";
     pub const UPSTREAM_ERROR: &str = "upstream_error";
     pub const TARGET_OFFLINE: &str = "target_offline";
+    pub const SYNC_DISABLED: &str = "sync_disabled";
     pub const INTERNAL: &str = "internal_error";
 }

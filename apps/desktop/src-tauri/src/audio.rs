@@ -279,7 +279,8 @@ pub fn reconcile_remote_capture(state: &Arc<HostState>, app: &AppHandle) -> Audi
         let audio = state.audio.lock().expect("audio lock poisoned");
         audio.remote_wanted
     };
-    let desired = wanted && state.owns_playback();
+    // Live visuals only relay while synced and this PC is the chosen player.
+    let desired = wanted && state.sync_enabled() && state.local_playback_visible() && state.owns_playback();
     let changed = {
         let mut audio = state.audio.lock().expect("audio lock poisoned");
         if audio.remote_requested == desired {

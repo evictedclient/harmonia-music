@@ -5,6 +5,7 @@
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
 use std::fmt;
+use std::path::PathBuf;
 
 pub const DEFAULT_BIND_ADDR: &str = "0.0.0.0:8787";
 pub const DEFAULT_DATABASE_URL: &str = "sqlite://./data/harmonia.db";
@@ -27,6 +28,8 @@ pub struct Config {
     pub authorize_endpoint: String,
     pub token_endpoint: String,
     pub api_base: String,
+    /// Directory for uploaded audio and baked visualiser files.
+    pub library_dir: PathBuf,
 }
 
 impl fmt::Debug for Config {
@@ -103,6 +106,10 @@ impl Config {
             Some("1") | Some("true") | Some("yes") | Some("on")
         );
 
+        let library_dir = env("HARMONIA_LIBRARY_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_library_dir(&database_url));
+
         Ok(Self {
             bind_addr,
             database_url,
@@ -117,6 +124,7 @@ impl Config {
             token_endpoint: env("SPOTIFY_TOKEN_ENDPOINT")
                 .unwrap_or_else(|| DEFAULT_TOKEN_ENDPOINT.to_string()),
             api_base: env("SPOTIFY_API_BASE").unwrap_or_else(|| DEFAULT_API_BASE.to_string()),
+            library_dir,
         })
     }
 
@@ -133,6 +141,11 @@ impl Config {
 
     /// Test-friendly config with dummy 32-byte key and no Spotify credentials.
     pub fn for_tests(database_url: impl Into<String>) -> Self {
+        let unique = format!(
+            "harmonia-test-library-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        );
         Self {
             bind_addr: "127.0.0.1:0".into(),
             database_url: database_url.into(),
@@ -145,8 +158,29 @@ impl Config {
             authorize_endpoint: DEFAULT_AUTHORIZE_ENDPOINT.into(),
             token_endpoint: DEFAULT_TOKEN_ENDPOINT.into(),
             api_base: DEFAULT_API_BASE.into(),
+            library_dir: std::env::temp_dir().join(unique),
         }
     }
+}
+
+/// Default library directory: `library` next to a file-backed SQLite DB
+/// (`sqlite:///data/harmonia.db` -> `/data/library`), else `./data/library`.
+pub fn default_library_dir(database_url: &str) -> PathBuf {
+    if let Some(rest) = database_url.strip_prefix("sqlite://") {
+        if !database_url.contains(":memory:") && !database_url.contains("mode=memory") {
+            let path_part = rest.split('?').next().unwrap_or("");
+            if !path_part.is_empty() {
+                let path = std::path::Path::new(path_part);
+                if let Some(parent) = path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        return parent.join("library");
+                    }
+                    return PathBuf::from("library");
+                }
+            }
+        }
+    }
+    PathBuf::from("data").join("library")
 }
 
 pub fn normalize_public_url(raw: &str) -> Result<String, String> {

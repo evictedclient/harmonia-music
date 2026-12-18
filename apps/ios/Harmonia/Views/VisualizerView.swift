@@ -16,7 +16,12 @@ final class RemoteVisualizerFeed: ObservableObject {
     private var frameSerial: UInt64 = 0
 
     func push(_ incoming: VisualizerFrame) {
-        var converted = incoming.asSpectrumFrame()
+        pushSpectrum(incoming.asSpectrumFrame())
+    }
+
+    /// Push a ready spectrum frame (for example a baked library frame).
+    func pushSpectrum(_ incoming: SpectrumFrame) {
+        var converted = incoming
         frameSerial &+= 1
         converted.serial = frameSerial
         frame = converted

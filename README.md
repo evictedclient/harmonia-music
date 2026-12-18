@@ -15,9 +15,12 @@ all Rust.
   control, Spotify Connect handoff, independent playback through the official
   Spotify app, and an offline local-file player with live FFT visualiser.
   Now Playing / Lock Screen / Control Center show the current track metadata
-  and cover art for every playback source (local files, Spotify on the iPhone
-  and PC-owned playback), and Now Playing has the same LRCLIB lyrics card as
-  the desktop app.
+  and cover art for every playback source (local files, server songs, Spotify
+  on the iPhone and PC-owned playback), and Now Playing has the same LRCLIB
+  lyrics card as the desktop app. Songs uploaded to the server play on the
+  iPhone with visualizer frames baked on upload, so visuals work without the
+  PC. A Sync / Unsync button on both apps shares one session (with a choice
+  of playback device) or lets each device play different songs.
 - **Backend** — single-binary Axum + SQLite service that brokers Spotify OAuth,
   encrypts tokens at rest, pairs devices by QR, syncs playback state, settings,
   queues and history over WebSockets, and proxies Connect controls. Runs on a
@@ -38,7 +41,11 @@ the system design.
 ## Downloads
 
 Latest release: <https://github.com/evictedclient/harmonia-music/releases/latest>
-(`v0.2.7`). `v0.2.7` adds the custom rounded Windows title bar, keeps the big
+(`v0.3.0`). `v0.3.0` adds a Sync / Unsync button on Windows and iPhone with a
+playback-device choice while synced (and independent playback while unsynced),
+a server song library where you upload your own audio that plays on the iPhone,
+and baked visualizer frames saved on the server so the iPhone draws visuals
+without the PC. `v0.2.7` adds the custom rounded Windows title bar, keeps the big
 Stage cover stable, adds LRCLIB lyrics on desktop and iPhone Now Playing,
 shows the cover in the Windows media session, and brings iPhone Now Playing /
 Lock Screen artwork, controls and the lyrics card to parity with Windows.

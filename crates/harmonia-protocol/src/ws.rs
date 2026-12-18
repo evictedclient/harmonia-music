@@ -24,6 +24,19 @@ pub const VISUALIZER_BAND_COUNT: usize = 64;
 /// Number of waveform points in a visualizer frame (matches the analyser).
 pub const VISUALIZER_WAVE_COUNT: usize = 128;
 
+/// Baked visualizer binary format (served for uploaded library tracks).
+/// Header (20 bytes, little-endian): magic `HMLV`, version u8, fps u8,
+/// bands u8, waveform u8, frame_count u32, duration_ms u32, sample_rate u32.
+/// Each frame is 196 bytes: 64 bands u8 (0..=255), 128 waveform i8 (-127..=127),
+/// rms u8, peak u8, energy u8, flags u8 (bit 0 = beat).
+pub const VISUALIZER_BAKED_MAGIC: [u8; 4] = *b"HMLV";
+pub const VISUALIZER_BAKED_VERSION: u8 = 1;
+pub const VISUALIZER_BAKED_FPS: u8 = 30;
+pub const VISUALIZER_BAKED_HEADER_BYTES: usize = 20;
+pub const VISUALIZER_BAKED_FRAME_BYTES: usize =
+    VISUALIZER_BAND_COUNT + VISUALIZER_WAVE_COUNT + 4;
+pub const VISUALIZER_BAKED_MAX_DURATION_MS: u32 = 60 * 60 * 1000;
+
 /// One live audio-analysis frame relayed from a playback owner to watching
 /// devices. Frames are ephemeral: the backend never stores or persists them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,6 +108,12 @@ pub enum ServerMessage {
         playback_revision: u64,
         settings: HarmoniaSettings,
         settings_updated_at: i64,
+        /// Account sync mode; defaults to true for older servers.
+        #[serde(default = "default_sync_enabled")]
+        sync_enabled: bool,
+        /// Device chosen to play the shared session while synced.
+        #[serde(default)]
+        playback_device_id: Option<String>,
     },
     PlaybackSnapshot {
         snapshot: Box<PlaybackSnapshot>,
@@ -142,6 +161,10 @@ pub enum ServerMessage {
         code: String,
         message: String,
     },
+}
+
+pub(crate) fn default_sync_enabled() -> bool {
+    true
 }
 
 /// Convenience: does this server message carry account settings?

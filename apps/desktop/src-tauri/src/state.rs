@@ -4,8 +4,8 @@ use crate::config::{self, LocalConfig};
 use harmonia_audio::LoopbackHandle;
 use harmonia_protocol::{
     AccountSummary, ClientMessage, DeviceAuthStart, DeviceSummary, HarmoniaSettings,
-    PlaybackSnapshot, PlaybackStatus, PlayerCommand, PositionAnchor, SpotifyProfile, TokenPair,
-    PRODUCT_VERSION, PROTOCOL_VERSION,
+    PlaybackSnapshot, PlaybackStatus, PlayerCommand, PositionAnchor, SpotifyProfile, SyncSettings,
+    TokenPair, PRODUCT_VERSION, PROTOCOL_VERSION,
 };
 use harmonia_spotify::soloist::{SoloistHandle, SoloistStateMapper};
 use serde::{Deserialize, Serialize};
@@ -92,6 +92,8 @@ pub struct Bootstrap {
     pub local_device_id: Option<String>,
     pub local_device_name: String,
     pub has_saved_backend_url: bool,
+    pub sync_enabled: bool,
+    pub playback_device_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,6 +140,23 @@ pub struct WsRuntime {
     pub revision: u64,
 }
 
+/// Account sync controls shared with the phone.
+pub struct SyncRuntime {
+    /// True while devices share one playback session.
+    pub enabled: bool,
+    /// Device chosen to play the shared session (this PC or the iPhone).
+    pub playback_device_id: Option<String>,
+}
+
+impl Default for SyncRuntime {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            playback_device_id: None,
+        }
+    }
+}
+
 impl Default for WsRuntime {
     fn default() -> Self {
         Self {
@@ -181,7 +200,11 @@ pub struct HostState {
     pub refresh_lock: tokio::sync::Mutex<()>,
     pub ws_connect_lock: tokio::sync::Mutex<()>,
     pub ws: Mutex<WsRuntime>,
+    /// Snapshot currently shown by the desktop UI and Windows media controls.
     pub playback: Mutex<Option<PlaybackSnapshot>>,
+    /// Latest locally owned Soloist snapshot, kept while another device plays.
+    pub local_playback: Mutex<Option<PlaybackSnapshot>>,
+    pub sync: Mutex<SyncRuntime>,
     pub devices: Mutex<Vec<DeviceSummary>>,
     pub soloist: tokio::sync::Mutex<SoloistRuntime>,
     /// PID of the Soloist process Harmonia started (0 when not running).
@@ -253,6 +276,8 @@ impl HostState {
             ws_connect_lock: tokio::sync::Mutex::new(()),
             ws: Mutex::new(WsRuntime::default()),
             playback: Mutex::new(None),
+            local_playback: Mutex::new(None),
+            sync: Mutex::new(SyncRuntime::default()),
             devices: Mutex::new(Vec::new()),
             soloist: tokio::sync::Mutex::new(SoloistRuntime {
                 generation: 0,
@@ -382,6 +407,7 @@ impl HostState {
             .clone();
         let local_device_id = self.local_device_id();
         let local_device_name = self.local_device_name();
+        let sync = self.sync_settings();
         Bootstrap {
             version: APP_VERSION.to_string(),
             protocol_version: PROTOCOL_VERSION,
@@ -396,6 +422,8 @@ impl HostState {
             local_device_id,
             local_device_name,
             has_saved_backend_url: config.backend_url.is_some(),
+            sync_enabled: sync.sync_enabled,
+            playback_device_id: sync.playback_device_id,
         }
     }
 
@@ -453,6 +481,69 @@ impl HostState {
         }
     }
 
+    // ------------------------------------------------------------------ sync
+
+    pub fn sync_settings(&self) -> SyncSettings {
+        let sync = self.sync.lock().expect("sync lock poisoned");
+        SyncSettings {
+            sync_enabled: sync.enabled,
+            playback_device_id: sync.playback_device_id.clone(),
+        }
+    }
+
+    pub fn sync_enabled(&self) -> bool {
+        self.sync.lock().expect("sync lock poisoned").enabled
+    }
+
+    /// True when the desktop UI shows and controls local Soloist playback:
+    /// unsynced, synced with this PC chosen, or no playback device chosen yet.
+    pub fn local_playback_visible(&self) -> bool {
+        let sync = self.sync.lock().expect("sync lock poisoned");
+        if !sync.enabled {
+            return true;
+        }
+        match sync.playback_device_id.as_deref() {
+            None => true,
+            Some(id) => self.local_device_id().as_deref() == Some(id),
+        }
+    }
+
+    /// True when local Soloist state may be sent to the backend as the shared
+    /// playback session. Off while unsynced or while the phone is chosen.
+    pub fn should_publish_shared(&self) -> bool {
+        if self.auth.lock().expect("auth lock poisoned").token.is_none() {
+            return false;
+        }
+        self.local_playback_visible()
+    }
+
+    pub fn set_sync_controls(&self, app: &AppHandle, settings: &SyncSettings) {
+        {
+            let mut sync = self.sync.lock().expect("sync lock poisoned");
+            sync.enabled = settings.sync_enabled;
+            sync.playback_device_id = settings.playback_device_id.clone();
+        }
+        self.emit(app, "sync://settings", settings.clone());
+    }
+
+    /// Replace the snapshot shown in the UI and Windows media session.
+    pub fn set_displayed_playback(&self, app: &AppHandle, snapshot: Option<PlaybackSnapshot>) {
+        *self.playback.lock().expect("playback lock poisoned") = snapshot.clone();
+        match snapshot.as_ref() {
+            Some(snapshot) => crate::media_session::update(Some(snapshot)),
+            None => crate::media_session::clear(),
+        }
+        self.emit(app, "playback://snapshot", snapshot);
+    }
+
+    pub fn reset_sync_state(&self) {
+        *self.sync.lock().expect("sync lock poisoned") = SyncRuntime::default();
+        *self
+            .local_playback
+            .lock()
+            .expect("local playback lock poisoned") = None;
+    }
+
     pub fn update_playback_remote(
         &self,
         app: &AppHandle,
@@ -460,11 +551,24 @@ impl HostState {
         revision: u64,
     ) {
         let local_id = self.local_device_id();
-        if let Some(local_id) = local_id {
+        if let Some(local_id) = local_id.as_deref() {
             if snapshot.owner_device_id == local_id {
                 // Never let an old snapshot of this device replace live Soloist
                 // state. Backend normally does not echo, but stay defensive.
                 return;
+            }
+        }
+        {
+            let sync = self.sync.lock().expect("sync lock poisoned");
+            if !sync.enabled {
+                // Unsynced: this PC shows only its own playback.
+                return;
+            }
+            if let Some(chosen) = sync.playback_device_id.as_deref() {
+                if local_id.as_deref() == Some(chosen) {
+                    // This PC is the chosen playback device; Soloist is the source.
+                    return;
+                }
             }
         }
         {
@@ -476,18 +580,26 @@ impl HostState {
         self.emit(app, "playback://snapshot", snapshot);
     }
 
-    /// Store a locally-owned snapshot, update the UI and media controls, and
-    /// send it to the backend for the other devices.
+    /// Store a locally-owned snapshot, update the UI and media controls when
+    /// this PC is the visible player, and send it to the backend when synced.
     pub fn publish_local_snapshot(&self, app: &AppHandle, snapshot: PlaybackSnapshot) {
         // Ignore Soloist events that arrive after sign-out so they cannot
         // repopulate the cleared snapshot or Windows media session.
         if self.auth.lock().expect("auth lock poisoned").token.is_none() {
             return;
         }
-        *self.playback.lock().expect("playback lock poisoned") = Some(snapshot.clone());
-        crate::media_session::update(Some(&snapshot));
-        self.emit(app, "playback://snapshot", snapshot.clone());
-        self.send_ws(ClientMessage::PlaybackState { snapshot });
+        *self
+            .local_playback
+            .lock()
+            .expect("local playback lock poisoned") = Some(snapshot.clone());
+        if self.local_playback_visible() {
+            *self.playback.lock().expect("playback lock poisoned") = Some(snapshot.clone());
+            crate::media_session::update(Some(&snapshot));
+            self.emit(app, "playback://snapshot", snapshot.clone());
+        }
+        if self.should_publish_shared() {
+            self.send_ws(ClientMessage::PlaybackState { snapshot });
+        }
     }
 
     /// Predict the new state for a pause or resume command on locally-owned

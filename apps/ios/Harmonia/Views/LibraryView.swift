@@ -78,20 +78,29 @@ struct LibraryView: View {
     }
 
     private var quickLinks: some View {
-        HStack(spacing: 12) {
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                quickLink(
+                    icon: "heart.fill",
+                    tint: .coral,
+                    title: "Liked songs",
+                    subtitle: "\(model.likedURIs.count) saved",
+                    route: .liked
+                )
+                quickLink(
+                    icon: "iphone",
+                    tint: .tidal,
+                    title: "Local files",
+                    subtitle: "\(model.localPlayer.tracks.count) on this iPhone",
+                    route: .localFiles
+                )
+            }
             quickLink(
-                icon: "heart.fill",
-                tint: .coral,
-                title: "Liked songs",
-                subtitle: "\(model.likedURIs.count) saved",
-                route: .liked
-            )
-            quickLink(
-                icon: "iphone",
-                tint: .tidal,
-                title: "Local files",
-                subtitle: "\(model.localPlayer.tracks.count) on this iPhone",
-                route: .localFiles
+                icon: "icloud.and.arrow.up",
+                tint: .lantern,
+                title: "Harmonia library",
+                subtitle: model.serverTracks.isEmpty ? "Upload songs to the server for this iPhone" : "\(model.serverTracks.count) server songs with baked visuals",
+                route: .serverLibrary
             )
         }
     }

@@ -131,6 +131,8 @@ fn main() {
             commands::soloist_stop,
             commands::open_external,
             commands::player_command,
+            commands::sync_set_enabled,
+            commands::sync_set_device,
             commands::catalog_home,
             commands::catalog_search,
             commands::catalog_library,
