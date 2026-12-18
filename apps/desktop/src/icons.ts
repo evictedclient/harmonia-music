@@ -25,6 +25,7 @@ const P: Record<string, string> = {
   volumeMute: '<path d="M4 9.6v4.8h3.3l4.5 3.8V5.8L7.3 9.6z"/><path d="m15.5 9.5 4.8 5M20.3 9.5l-4.8 5"/>',
   queue: '<path d="M4 6.5h11M4 11h11M4 15.5h7"/><path d="M17 11.5v7.2"/><path d="m15 13.2 2-1.7 2 1.7" /><circle cx="16.8" cy="19" r="1.7" fill="currentColor" stroke="none"/><path d="M18.8 18.8v-7.3"/>',
   visualizer: '<path d="M4 14V10M7.2 17.5V6.5M10.4 14.8V9.2M13.6 19V5M16.8 15V9M20 12.6V11.4"/>',
+  lyrics: '<path d="M4.5 5.5h15A1.5 1.5 0 0 1 21 7v8.5a1.5 1.5 0 0 1-1.5 1.5H11l-4.6 3.3V17H4.5A1.5 1.5 0 0 1 3 15.5V7a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="M7.2 9.2h9.6M7.2 12.6h6.4"/>',
   expand: '<path d="M9 4.5H4.5V9M15 4.5h4.5V9M9 19.5H4.5V15M15 19.5h4.5V15"/>',
   collapse: '<path d="M4.5 9H9V4.5M19.5 9H15V4.5M4.5 15H9v4.5M19.5 15H15v4.5"/>',
   more: '<circle cx="5.5" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor" stroke="none"/>',

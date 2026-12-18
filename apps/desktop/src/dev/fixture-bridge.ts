@@ -20,6 +20,9 @@ import type {
   HistoryPage,
   HomeFeed,
   LibrarySnapshot,
+  LyricsLine,
+  LyricsRequest,
+  LyricsResult,
   PairingSession,
   PlaybackSnapshot,
   PlayerCommand,
@@ -1045,6 +1048,51 @@ export class FixtureBridge implements Bridge {
     await this.delay(100);
     this.history = [];
     this.emit("history://changed", {});
+  }
+
+  // ----------------------------------------------------------------- lyrics
+
+  async lyricsGet(input: LyricsRequest): Promise<LyricsResult> {
+    await this.delay(320);
+    const title = input.track_name.trim();
+    if (!title) {
+      const error = new Error("This song has no title to look up.") as Error & { code: string };
+      error.code = "validation_error";
+      throw error;
+    }
+    const duration = Math.max(90_000, input.duration_ms || 210_000);
+    const templates = [
+      `${title} on the late-night wire`,
+      "Static settles into gold",
+      `${input.artist_name.trim() || "The room"} keeps the harbour warm`,
+      "Count the streetlights one by one",
+      "Every shadow learns to sway",
+      "Hold the moment, let it run",
+      "Low tide talking through the wall",
+      "I can hear the signal fall",
+      "Blue hour blooming in the glass",
+      "Let the quiet hours pass",
+      `${title}, still ringing in my head`,
+      "Half a word away from home",
+      "Turn the lantern down to low",
+      "Keep the chorus, let it go",
+    ];
+    const start = duration * 0.05;
+    const end = duration * 0.9;
+    const step = (end - start) / (templates.length - 1);
+    const synced_lines: LyricsLine[] = templates.map((text, index) => ({
+      time_ms: Math.round(start + step * index),
+      text,
+    }));
+    return {
+      status: "synced",
+      synced_lines,
+      plain_lyrics: templates.join("\n"),
+      instrumental: false,
+      source: "LRCLIB",
+      matched_track: title,
+      matched_artist: input.artist_name.trim() || null,
+    };
   }
 
   // --------------------------------------------------------------- settings

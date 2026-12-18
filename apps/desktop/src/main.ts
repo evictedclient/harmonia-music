@@ -9,8 +9,10 @@ import "./styles/overlays.css";
 import "./styles/visualizer.css";
 import "./styles/signin.css";
 import { App } from "./app";
+import { initTitlebar } from "./titlebar";
 
 async function start(): Promise<void> {
+  initTitlebar();
   const app = new App();
   if (import.meta.env.DEV) {
     (window as unknown as { __harmoniaDev?: App }).__harmoniaDev = app;

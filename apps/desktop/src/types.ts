@@ -401,6 +401,30 @@ export interface UpdateInfo {
   date: string | null;
 }
 
+export interface LyricsLine {
+  time_ms: number;
+  text: string;
+}
+
+export interface LyricsRequest {
+  track_name: string;
+  artist_name: string;
+  album_name: string;
+  duration_ms: number;
+}
+
+export type LyricsStatus = "synced" | "plain" | "instrumental" | "not_found";
+
+export interface LyricsResult {
+  status: LyricsStatus;
+  synced_lines: LyricsLine[];
+  plain_lyrics: string | null;
+  instrumental: boolean;
+  source: string;
+  matched_track: string | null;
+  matched_artist: string | null;
+}
+
 export const HARMONIA_EVENTS = [
   "auth://changed",
   "pairing://claimed",
@@ -453,6 +477,7 @@ export interface Bridge {
   settingsUpdate(settings: HarmoniaSettings): Promise<HarmoniaSettings>;
   visualizerSetActive(active: boolean): Promise<AudioStatus>;
   unlinkDevice(deviceId: string): Promise<void>;
+  lyricsGet(input: LyricsRequest): Promise<LyricsResult>;
   updateCheck(): Promise<UpdateInfo>;
   updateInstall(): Promise<void>;
   on<T>(event: HarmoniaEventName, handler: (payload: T) => void): Promise<() => void>;

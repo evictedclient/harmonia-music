@@ -1,8 +1,6 @@
 import AVFoundation
 import Combine
 import Foundation
-import MediaPlayer
-import UIKit
 
 // MARK: - Local library files
 
@@ -145,7 +143,6 @@ final class LocalAudioPlayer: NSObject, ObservableObject {
         engine.attach(playerNode)
         playerNode.volume = Float(volume)
         loadLibrary()
-        registerRemoteCommands()
         registerNotifications()
     }
 
@@ -614,49 +611,7 @@ final class LocalAudioPlayer: NSObject, ObservableObject {
     }
 
     private func notifyState() {
-        updateNowPlayingInfo()
         onStateChange?()
-    }
-
-    // MARK: Now Playing & remote command center
-
-    private func registerRemoteCommands() {
-        let center = MPRemoteCommandCenter.shared()
-        center.playCommand.isEnabled = true
-        center.pauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.isEnabled = true
-        center.nextTrackCommand.isEnabled = true
-        center.previousTrackCommand.isEnabled = true
-        center.changePlaybackPositionCommand.isEnabled = true
-
-        center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.resume() }
-            return .success
-        }
-        center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.pause() }
-            return .success
-        }
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.togglePlayPause() }
-            return .success
-        }
-        center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.skipNext() }
-            return .success
-        }
-        center.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.skipPrevious() }
-            return .success
-        }
-        center.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let positionEvent = event as? MPChangePlaybackPositionCommandEvent else {
-                return .commandFailed
-            }
-            let targetMs = positionEvent.positionTime * 1000.0
-            Task { @MainActor [weak self] in self?.seek(toMs: targetMs) }
-            return .success
-        }
     }
 
     private func registerNotifications() {
@@ -680,27 +635,5 @@ final class LocalAudioPlayer: NSObject, ObservableObject {
                 }
             }
         }
-    }
-
-    private func updateNowPlayingInfo() {
-        guard isActive, let track = currentTrack else {
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-            MPNowPlayingInfoCenter.default().playbackState = .stopped
-            return
-        }
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: track.title,
-            MPMediaItemPropertyArtist: track.displayArtist,
-            MPMediaItemPropertyAlbumTitle: track.displayAlbum,
-            MPMediaItemPropertyPlaybackDuration: Double(durationMs) / 1000.0,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentPositionMs() / 1000.0,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
-        ]
-        if let data = track.artwork_data, let image = UIImage(data: data) {
-            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-            info[MPMediaItemPropertyArtwork] = artwork
-        }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
     }
 }

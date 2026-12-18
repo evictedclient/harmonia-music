@@ -1,6 +1,7 @@
 // App shell regions: rail, top bar, transport dock, resonance stage panel.
 
 import type { App } from "../app";
+import type { Track } from "../types";
 import { brandMark, icon } from "../icons";
 import {
   artistLine,
@@ -10,8 +11,10 @@ import {
   fmtTime,
   iconButton,
   platformIcon,
+  syncSleeveArt,
 } from "../utils";
 import { VISUALIZER_MODES, VISUALIZER_PALETTES } from "../visualizer";
+import { updateLyricsUi } from "./lyrics";
 
 export function renderRail(app: App): string {
   const collapsed = app.settings.appearance.rail_collapsed;
@@ -141,6 +144,7 @@ export function renderDock(app: App): string {
     </div>
     <div class="dock-right">
       <button type="button" class="icon-btn dock-viz ${app.stageVisible ? "is-active" : ""}" data-action="toggle:stage" aria-label="Toggle visualiser" aria-pressed="${app.stageVisible}" title="Stage (V)">${icon("visualizer", "", 20)}</button>
+      <button type="button" class="icon-btn dock-lyrics ${app.lyricsOpen ? "is-active" : ""}" data-action="toggle:lyrics" aria-label="${app.lyricsOpen ? "Hide lyrics" : "Show lyrics"}" aria-pressed="${app.lyricsOpen}" title="${app.lyricsOpen ? "Hide lyrics (L)" : "Lyrics (L)"}">${icon("lyrics", "", 20)}</button>
       <button type="button" class="icon-btn" data-action="player:queue" aria-label="Open queue" title="Queue (Q)">${icon("queue", "", 20)}</button>
       <div class="dock-volume">
         <button type="button" class="icon-btn" data-action="player:mute" aria-label="${vol === 0 ? "Unmute" : "Mute"}" title="Mute (M)">${icon(vol === 0 ? "volumeMute" : "volume", "", 20)}</button>
@@ -173,9 +177,15 @@ export function updateStage(app: App): void {
   const remote = Boolean(pb && app.localDeviceId && pb.owner_device_id && pb.owner_device_id !== app.localDeviceId);
 
   if (art) {
-    art.innerHTML = track
-      ? `<button type="button" class="stage-sleeve" data-action="open:album" data-id="${esc(track.album.id)}" aria-label="Open album ${esc(track.album.name)}">${cover(track.cover_url, track.title, "cover-art")}</button><div class="stage-sleeve-glow" aria-hidden="true"></div>`
-      : `<div class="stage-idle-glyph" aria-hidden="true">${brandMark(88)}</div>`;
+    const buildStageSleeve = (t: Track) =>
+      `<button type="button" class="stage-sleeve" data-action="open:album" data-id="${esc(t.album.id)}" aria-label="Open album ${esc(t.album.name)}">${cover(t.cover_url, t.title, "cover-art", { eager: true })}</button><div class="stage-sleeve-glow" aria-hidden="true"></div>`;
+    syncSleeveArt(art, track, `<div class="stage-idle-glyph" aria-hidden="true">${brandMark(88)}</div>`, buildStageSleeve, (root, t) => {
+      const sleeve = root.querySelector<HTMLButtonElement>(".stage-sleeve");
+      if (sleeve) {
+        sleeve.dataset.id = t.album.id;
+        sleeve.setAttribute("aria-label", `Open album ${t.album.name}`);
+      }
+    });
   }
   if (badge) {
     const note =
@@ -241,6 +251,11 @@ export function updateStage(app: App): void {
           : `<p class="stage-q-empty">The queue is empty. Add a track and it will play next.</p>`
       }`;
   }
+  // Lyrics replace the visualiser controls and Up next in the stage sidebar so
+  // the card has room to breathe without pushing the stage into a scrollbar.
+  if (controls) controls.hidden = app.lyricsOpen;
+  if (queue) queue.hidden = app.lyricsOpen;
+  updateLyricsUi(app);
 }
 
 export function syncChip(online: boolean): string {

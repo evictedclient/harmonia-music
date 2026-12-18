@@ -27,10 +27,12 @@
   --font-ui: "Manrope Variable", "Manrope", "Segoe UI", system-ui, sans-serif;
 
   --rail-w: 248px;
+  --title-h: 36px;
   --top-h: 72px;
   --dock-h: 88px;
   --stage-w: clamp(336px, 27vw, 392px);
 
+  --window-radius: 8px;
   --radius-cover: 6px;
   --radius-panel: 22px;
   --radius-btn: 999px;

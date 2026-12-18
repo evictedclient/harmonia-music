@@ -8,12 +8,9 @@
     "rail topbar"
     "rail content"
     "rail dock";
-  height: 100vh;
-  height: 100dvh;
+  height: 100%;
   overflow: hidden;
-  background:
-    radial-gradient(1100px 520px at 72% -10%, rgba(44, 116, 130, 0.14), transparent 65%),
-    var(--abyss);
+  background: transparent;
   transition: grid-template-columns 0.28s var(--ease);
 }
 
@@ -867,6 +864,32 @@
   border-top: 1px solid var(--line);
 }
 
+.stage-controls[hidden],
+.stage-queue[hidden],
+.stage-lyrics[hidden] {
+  display: none;
+}
+
+/* Lyrics replace the mode controls and Up next while open in the sidebar. */
+.stage-lyrics {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.stage-lyrics .lyrics-card {
+  background: rgba(6, 20, 27, 0.42);
+  border-radius: 14px;
+}
+
+.stage-lyrics .lyrics-scroll {
+  height: 170px;
+}
+
+.stage-lyrics .lyrics-line {
+  font-size: 14px;
+}
+
 .viz-row {
   display: flex;
   align-items: center;
@@ -1345,7 +1368,7 @@ button.dock-artist:hover {
   }
   .workspace.has-stage .stage {
     position: fixed;
-    top: var(--top-h);
+    top: calc(var(--title-h) + var(--top-h));
     right: 0;
     bottom: var(--dock-h);
     width: 356px;
@@ -1386,7 +1409,7 @@ button.dock-artist:hover {
 
   .rail {
     position: fixed;
-    top: 0;
+    top: var(--title-h);
     left: 0;
     bottom: 0;
     width: 280px;
@@ -1404,7 +1427,10 @@ button.dock-artist:hover {
   .rail-scrim {
     display: none;
     position: fixed;
-    inset: 0;
+    top: var(--title-h);
+    right: 0;
+    bottom: 0;
+    left: 0;
     background: rgba(3, 10, 14, 0.64);
     backdrop-filter: blur(3px);
     z-index: 70;

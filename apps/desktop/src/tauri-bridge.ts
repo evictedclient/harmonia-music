@@ -20,6 +20,8 @@ import type {
   HistoryPage,
   HomeFeed,
   LibrarySnapshot,
+  LyricsRequest,
+  LyricsResult,
   PairingSession,
   PlayerCommand,
   PlaylistDetail,
@@ -181,6 +183,14 @@ export class TauriBridge implements Bridge {
   }
   unlinkDevice(deviceId: string): Promise<void> {
     return call("device_unlink", { device_id: deviceId });
+  }
+  lyricsGet(input: LyricsRequest): Promise<LyricsResult> {
+    return call("lyrics_get", {
+      track_name: input.track_name,
+      artist_name: input.artist_name,
+      album_name: input.album_name,
+      duration_ms: input.duration_ms,
+    });
   }
   updateCheck(): Promise<UpdateInfo> {
     return call("update_check");

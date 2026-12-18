@@ -51,9 +51,9 @@
 | `crates/harmonia-audio` | Rust | FFT spectrum/waveform/beat analyser (`rustfft`) and Windows WASAPI process loopback capture. Pure DSP builds on every platform. |
 | `crates/harmonia-backend` | Rust | Axum API, SQLite storage, pairing, OAuth broker, encrypted Spotify token vault, WebSocket hub. |
 | `crates/harmonia-ffi` | Rust | C ABI static library for iOS: pairing URI parsing, position maths, queue, FFT analyser. |
-| `apps/desktop/src-tauri` | Rust | Tauri 2 host: Soloist process manager, backend sync client, catalog proxy, visualiser emitter, keyring storage, audio capture control. |
-| `apps/desktop` | TypeScript/CSS | Harmonia UI (vanilla TS + Vite, no framework runtime), Canvas2D visualiser, dev-only fixture bridge. |
-| `apps/ios` | Swift/SwiftUI | QR scanner, sign-in, library/search, remote, player, devices, local player, visualiser. Linked with `libharmonia_ffi.a`. |
+| `apps/desktop/src-tauri` | Rust | Tauri 2 host: Soloist process manager, backend sync client, catalog proxy, visualiser emitter, keyring storage, audio capture control, LRCLIB lyrics lookup, custom window chrome (undecorated window, DWM rounded corners), SMTC media session with cover thumbnail. |
+| `apps/desktop` | TypeScript/CSS | Harmonia UI (vanilla TS + Vite, no framework runtime), custom title bar, Canvas2D visualiser, stage/overlay lyrics cards, dev-only fixture bridge. |
+| `apps/ios` | Swift/SwiftUI | QR scanner, sign-in, library/search, remote, player, devices, local player, visualiser. Linked with `libharmonia_ffi.a`. `SystemNowPlaying` publishes iOS Now Playing/Lock Screen metadata, cover art and remote commands for every playback route; `LyricsController`/`LyricsView` add the Now Playing LRCLIB lyrics card. |
 | `deploy/` | Docker/YAML/docs | Oracle Cloud VM deployment: Dockerfile, Compose, Caddy, systemd/notes. |
 
 ### Dependency graph
@@ -88,6 +88,57 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
    The backend stamps owner/revision, persists it and broadcasts it.
 5. If the current playback owner is another device, `player_command` is sent
    as a WS `remote_command` and the UI updates after the new snapshot arrives.
+
+### Windows media session
+- `media_session.rs` (Windows only) publishes the synced playback snapshot to
+  the System Media Transport Controls (SMTC) via
+  `ISystemMediaTransportControlsInterop::GetForWindow`: title, artist, album,
+  playback status, timeline, and the track cover as
+  `SystemMediaTransportControlsDisplayUpdater.Thumbnail`. The cover reference
+  is built with `RandomAccessStreamReference::CreateFromUri` from the track
+  `cover_url` (falling back to the album cover when the track cover is missing
+  or unusable) only when it is an HTTPS URL with a host and at most 2048
+  characters; Windows fetches the image when a
+  media-session reader opens the stream. SMTC play/pause/next/previous/seek
+  requests route through the same local Soloist or remote-owner command path
+  as the UI. Clearing playback (idle or sign-out) clears the display updater.
+
+### Desktop lyrics
+- The WebView CSP allows only IPC connections, so the Rust host fetches
+  lyrics (`lyrics_get` in `lyrics.rs`) from LRCLIB: `GET /api/get` with track,
+  artist, optional album and rounded duration, then `GET /api/search` as a
+  fallback when no exact match exists. Search results more than 5 s from the
+  track duration are rejected; entries with lyrics are preferred over
+  instrumentals. Requests use a descriptive User-Agent (no API key, no tokens
+  or device data) and an 8 s timeout; 429 responses surface `Retry-After`.
+- `parse_lrc` turns synced LRC into sorted `LyricLine { time_ms, text }`
+  entries (multiple timestamps per line and enhanced word tags handled); the
+  result also carries plain lyrics, the instrumental flag, source and matched
+  track/artist. The UI caches results in memory per track URI + duration,
+  highlights the active line from the interpolated playback position, scrolls
+  it into view and seeks on line click. The iPhone app mirrors this with a
+  native SwiftUI card in Now Playing (direct LRCLIB lookup, see below).
+
+### iOS Now Playing and lyrics
+- `SystemNowPlaying` in `apps/ios/Harmonia/Audio` is the only owner of
+  `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter`. `AppModel` pushes title,
+  artist, album, duration, elapsed time, playback rate and artwork whenever
+  local, Connect-target or PC-owned playback changes. Local files use embedded
+  artwork; remote tracks download the HTTPS track `cover_url` (falling back to
+  the album cover) with a 12 s timeout and a small in-memory cache. Lock-screen
+  and Control Center play/pause/toggle, next, previous and seek commands call
+  the existing `AppModel` command paths; idle playback and sign-out clear the
+  now-playing info.
+- The iPhone Now Playing sheet has a lyrics button and `LyricsCardView`.
+  `LyricsController` and `LyricsService` call LRCLIB directly over HTTPS
+  (`GET /api/get`, then `/api/search` with the same 5 s duration filter, 8 s
+  timeout, `Retry-After` handling and User-Agent as the desktop host), parse
+  LRC with the same rules (multiple timestamps, `[mm:ss.xx]`, `[mm:ss.xxx]`,
+  `[hh:mm:ss.xx]`, enhanced word tags) and cache found results in memory per
+  `uri|duration_ms`; not-found results are not cached. The card replaces the
+  visualiser controls and Up next while open, highlights and auto-scrolls the
+  active line on a 0.25 s timeline, seeks on line tap, and shows plain,
+  instrumental, not-found + Try again, loading and error states.
 
 ### Windows visualisation
 - Audio capture thread uses WASAPI process loopback on Soloist's process tree

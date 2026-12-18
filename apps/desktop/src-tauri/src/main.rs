@@ -6,6 +6,7 @@ mod backend;
 mod commands;
 mod config;
 mod error;
+mod lyrics;
 mod media_session;
 mod single_instance;
 mod soloist;
@@ -16,6 +17,39 @@ mod updater;
 use state::HostState;
 use std::sync::Arc;
 use tauri::{Manager, WindowEvent};
+
+/// Ask DWM for the standard Windows 11 rounded window corners. The window is
+/// undecorated with a system shadow (`decorations: false`, `shadow: true`),
+/// so the whole window (custom title bar included) uses the same rounded
+/// outline as a native app. Older Windows versions ignore the attribute.
+fn round_window_corners(window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        };
+        if let Ok(hwnd) = window.hwnd() {
+            let preference = DWMWCP_ROUND;
+            let hwnd = HWND(hwnd.0);
+            let result = unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &preference as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of_val(&preference) as u32,
+                )
+            };
+            if let Err(error) = result {
+                tracing::debug!(%error, "could not request rounded window corners");
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+    }
+}
 
 fn main() {
     tracing_subscriber::fmt()
@@ -74,6 +108,7 @@ fn main() {
             soloist::spawn_auto_launch(handle.clone(), state.clone());
             updater::spawn_auto_check(handle.clone(), state.clone());
             if let Some(window) = app.get_webview_window("main") {
+                round_window_corners(&window);
                 if let Ok(hwnd) = window.hwnd() {
                     media_session::init(handle.clone(), hwnd.0 as isize);
                 }
@@ -114,6 +149,7 @@ fn main() {
             commands::history_clear,
             commands::settings_update,
             commands::visualizer_set_active,
+            commands::lyrics_get,
             commands::update_check,
             commands::update_install,
         ])

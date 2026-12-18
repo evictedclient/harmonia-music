@@ -63,6 +63,7 @@ struct NowPlayingView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
 
     @State private var showQueue = false
     @State private var showTargets = false
@@ -74,24 +75,41 @@ struct NowPlayingView: View {
         ZStack(alignment: .top) {
             AbyssBackground()
             if let track = model.playback?.track {
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        topBar
-                        porthole(track)
-                        trackInfo(track)
-                        TimelineView(.periodic(from: Date(), by: 0.5)) { _ in
-                            progressSection(track)
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 18) {
+                            topBar
+                            porthole(track)
+                            trackInfo(track)
+                            TimelineView(.periodic(from: Date(), by: 0.5)) { _ in
+                                progressSection(track)
+                            }
+                            transportRow
+                            if shouldShowVolume {
+                                volumeSection
+                            }
+                            if model.lyrics.isOpen {
+                                LyricsCardView(track: track)
+                                    .id("now-playing-lyrics")
+                            } else {
+                                visualizerControls
+                                upNextSection
+                            }
                         }
-                        transportRow
-                        if shouldShowVolume {
-                            volumeSection
-                        }
-                        visualizerControls
-                        upNextSection
+                        .padding(.horizontal, ThemeMetrics.screenPadding)
+                        .padding(.top, 6)
+                        .padding(.bottom, 32)
                     }
-                    .padding(.horizontal, ThemeMetrics.screenPadding)
-                    .padding(.top, 6)
-                    .padding(.bottom, 32)
+                    .onChange(of: model.lyrics.isOpen) { _, isOpen in
+                        guard isOpen else { return }
+                        if model.settings.appearance.reduce_motion || systemReduceMotion {
+                            proxy.scrollTo("now-playing-lyrics", anchor: .top)
+                        } else {
+                            withAnimation(.easeInOut(duration: 0.28)) {
+                                proxy.scrollTo("now-playing-lyrics", anchor: .top)
+                            }
+                        }
+                    }
                 }
             } else {
                 VStack(spacing: 0) {
@@ -132,6 +150,13 @@ struct NowPlayingView: View {
         .onChange(of: scenePhase) { _, phase in
             model.setVisualizerScreenActive(phase == .active)
         }
+        .task(id: lyricsTrackKey) {
+            model.lyricsTrackChanged()
+        }
+    }
+
+    private var lyricsTrackKey: String {
+        model.playback?.track?.lyricsCacheKey ?? ""
     }
 
     private var topBar: some View {
@@ -161,6 +186,18 @@ struct NowPlayingView: View {
             }
 
             Spacer(minLength: 4)
+
+            Button {
+                model.toggleLyrics()
+            } label: {
+                Image(systemName: "quote.bubble")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(model.lyrics.isOpen ? .lantern : .shell)
+                    .frame(width: 42, height: 42)
+                    .background(Circle().fill(Color.shoal.opacity(model.lyrics.isOpen ? 0.85 : 0.55)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(model.lyrics.isOpen ? "Hide lyrics" : "Show lyrics")
 
             Button {
                 showTargets = true

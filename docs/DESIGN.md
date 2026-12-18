@@ -57,6 +57,12 @@ Visualiser palettes (3 stops each):
 │ art  Song / Artist  ♥   ⤨ ⏮ ▶ ⏭ ⤯   0:42 ━━━━━●───── 3:30   ▮  ≡  🔊 ────     │
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
+- Window chrome: Windows draws its own 36 px title bar (`--title-h`) above
+  the frame: brand mark + wordmark left, minimise / maximise-restore / close
+  right, drag region across the bar. The frame is rounded (`--window-radius`
+  8 px; DWM rounds native corners on Windows 11; 0 when maximised) and uses
+  the abyss/harbour background so the bar and app share one colour. The bar
+  sits above every overlay; overlays and drawers start below it.
 - Rail: 244 px, `--abyss` to `--harbour` vertical fade, hairline right border.
   Collapses to 72 px icon rail; below 900 px it becomes a left drawer.
 - Content: max readable width ~1040 px, 32–44 px side padding. Align left.
@@ -178,14 +184,26 @@ window and the art, title and controls sit over a quiet lower gradient.
   (lantern filled track, shell thumb, 2 px), duration. While playing, three
   tiny bars animate near the title or in the visualiser toggle.
 - Right: visualiser icon button (toggles stage canvas emission/active),
-  queue button (opens queue drawer), volume popover/slider (mute toggle),
-  device chip showing current owner ("Studio PC" / "iPhone").
+  lyrics button (toggles the lyrics card, `L`), queue button (opens queue
+  drawer), volume popover/slider (mute toggle), device chip showing current
+  owner ("Studio PC" / "iPhone").
 - Queue drawer (overlay from right, 360 px): Now playing, Up next (Soloist
   queue plus local queue), each row has play/add-to-queue; Previous list in a
   quiet disclosure. If owner is remote, queue comes from snapshot.
+- Lyrics card (stage sidebar and full Stage overlay): header with lyrics
+  icon, "Lyrics", mode tag ("Synced" / "Plain text") and source "LRCLIB",
+  plus a close X. The sidebar card replaces the visualiser controls and queue
+  while open; the overlay card replaces the queue card. Synced lines are
+  full-width text buttons (Syne 600, 14.5 px, fog); past lines dim to 0.4
+  opacity and the active line is lantern-bright 700. The active line stays
+  centred with smooth scroll (instant with reduced motion) and a line click
+  seeks to it. Plain lyrics show as paragraphs; other states: loading skeleton
+  "Finding lyrics for “…”.", "This track is instrumental.", "No lyrics found
+  for this song." (with **Try again**), or an error with **Try again**.
 - Keyboard shortcuts: Space play/pause, ←/→ seek ±5 s (Shift ±15 s), ↑/↓
-  volume ±5, M mute, S shuffle, R repeat cycle, F heart, Q queue, V stage,
-  / search, Esc close overlays. Do not fire when typing in inputs.
+  volume ±5, M mute, S shuffle, R repeat cycle, F heart, L lyrics, Q queue,
+  V stage, / search, Esc closes overlays, then lyrics when no overlay is
+  open. Do not fire when typing in inputs.
 
 ### States
 - Offline/WS disconnected: amber chip "Offline"; playback controls still
@@ -255,6 +273,19 @@ The SwiftUI app mirrors the same tokens and type (Syne + Manrope bundled).
   playback (iOS does not allow capturing another app's audio). The stage is a Swift port of the
   desktop engine and painter, so the five modes, palettes, smoothing, beat
   pulse, mirror and reduced-motion behaviour match the PC.
+- Now Playing top bar has a speech-bubble lyrics button. The Lyrics card
+  replaces the visualiser controls and Up next while open: header "Lyrics",
+  optional "Synced" / "Plain text" tag, "LRCLIB" source and close X; synced
+  lines are tappable (Syne 15 px lantern for the active line, Manrope 14 px
+  fog for past lines and shell for upcoming lines), auto-scroll to the active
+  line and seek to the tapped line. Plain lyrics appear in a scroll view;
+  loading skeleton, instrumental, not-found + Try again, error + Try again and
+  nothing-playing states match the copy deck below. Motion is instant when
+  Reduce Motion is on.
+- System Now Playing (Lock Screen, Control Center, Dynamic Island) shows
+  title, artist, album, cover art and progress for local files, Spotify on the
+  iPhone and PC-owned playback; its transport and seek commands use the same
+  paths as the in-app controls.
 - Pairing sheet: camera view with a 240 px rounded viewfinder, lantern corner
   brackets, torch toggle, "Paste link" fallback, plain instructions.
 - Device picker: "This iPhone (local files)", "Spotify on this iPhone"
@@ -293,3 +324,9 @@ The SwiftUI app mirrors the same tokens and type (Syne + Manrope bundled).
   release page" / "Download IPA" with the note that sideloaded apps cannot
   replace themselves.
 - Offline: "Offline" / "Changes will sync when the connection returns."
+- Lyrics: "Lyrics" / "Synced" / "Plain text" / "Finding lyrics for “…”…" /
+  "This track is instrumental." / "There are no words to show for this
+  song." / "No lyrics found for this song." / "LRCLIB may not have this
+  track yet. Try again later." / "Lyrics are not available right now." /
+  "Try again" / "Nothing is playing yet." / "Play a song and its lyrics will
+  appear here."

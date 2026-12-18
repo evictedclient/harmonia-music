@@ -2,6 +2,11 @@
 
 ## The desktop window
 
+Harmonia draws its own title bar at the top of the window: brand mark and
+name on the left, minimise, maximise/restore and close on the right. Drag the
+bar to move the window. The whole window is rounded and uses the same marine
+background. Closing with **X** hides Harmonia to the tray (see below).
+
 Harmonia has four moving parts on screen:
 
 - **Left rail** — Home, Search, Library, Liked songs and Devices, followed by
@@ -9,12 +14,14 @@ Harmonia has four moving parts on screen:
 - **Content** — whichever page you opened. Back/forward buttons and the
   search field live in the top bar.
 - **Resonance stage** — the Now Playing panel on the right. It holds the
-  album sleeve, live visualiser, track identity, mode/palette controls and
-  the next few queue entries. Use the expand button for the full-window
-  Stage, or hide/show the panel with the **Stage** button in the top bar.
+  album sleeve, live visualiser, track identity, mode/palette controls,
+  lyrics card and the next few queue entries. Use the expand button for the
+  full-window Stage, or hide/show the panel with the **Stage** button in the
+  top bar.
 - **Transport dock** — always at the bottom: cover, title and artist, like
   button, shuffle, previous, play/pause, next, repeat, seek bar with local
-  time interpolation, visualiser toggle, queue, volume and the device chip.
+  time interpolation, visualiser toggle, lyrics, queue, volume and the device
+  chip.
 
 Closing the window with **X** hides Harmonia to the system tray instead of
 quitting. Music keeps playing, the sync connection stays up, and your iPhone
@@ -44,6 +51,15 @@ window back instead of starting a second copy.
 
 - Press Play on a track, album, playlist or artist. Harmonia sends the
   matching Spotify URI or track to the active player.
+- Windows media controls — the media overlay, hardware media keys and apps
+  that read Windows media sessions — show the current title, artist, album
+  and cover art. Their play, pause, previous, next and seek controls act on
+  Harmonia (or on the device that owns playback).
+- On iPhone, the Lock Screen, Control Center, Dynamic Island and other apps
+  that read iOS Now Playing show the current title, artist, album and cover
+  art for local files, Spotify on the iPhone and PC-owned playback. Their
+  play, pause, previous, next and seek controls act on Harmonia's current
+  playback target.
 - If your PC's Soloist is not set up, the app tells you and points to
   Settings → Soloist. It does not fake playback. With Soloist stopped, you
   can still use **Devices → Spotify Connect** to move playback to another
@@ -73,8 +89,9 @@ window back instead of starting a second copy.
 | `F` | Like / unlike the current track |
 | `Q` | Queue drawer |
 | `V` | Toggle the Resonance stage |
+| `L` | Show / hide lyrics for the current track |
 | `/` or `Ctrl+K` | Focus search |
-| `Esc` | Close overlays and dialogs |
+| `Esc` | Close overlays and dialogs, then lyrics when no overlay is open |
 
 Shortcuts are ignored while you type in a field.
 
@@ -125,6 +142,33 @@ To reduce CPU use, Harmonia stops capture when you disable the stage and no
 remote watcher is active, and pauses drawing while the window is hidden.
 Reduced Motion (`prefers-reduced-motion` or Settings → Appearance) calms the
 motion.
+
+## Lyrics
+
+Press **L** or use the speech-bubble Lyrics button in the dock, Resonance stage
+header or full Stage overlay to show lyrics for the current track. In the side
+stage the lyrics card replaces the mode/palette controls and queue; in the
+full Stage overlay it replaces the queue card. Close it with the card's X, the
+same button, or the overlay's Lyrics button. **Esc** closes the lyrics card
+when no overlay is open; in the full Stage overlay, Esc closes the overlay
+first and the lyrics card stays open for the next time.
+
+Lyrics come from LRCLIB (<https://lrclib.net>), a free public lyrics database.
+The desktop host looks up the title, artist, album and duration; the request
+carries no account, token or device data. When synced lyrics exist, the
+current line is highlighted and follows playback, and clicking a line seeks to
+it. Other tracks show plain text when available, an instrumental note, or a
+not-found message; not-found and failed lookups both offer **Try again**.
+Found lyrics stay in memory for the session, while a not-found result is
+looked up again next time.
+
+On iPhone, open lyrics with the speech-bubble button in the Now Playing top
+bar. The lyrics card replaces the visualiser controls and Up next while open;
+close it with the card's X or the same button. Synced lyrics highlight and
+auto-scroll with playback, and tapping a line seeks to it. Plain text,
+instrumental, not found (with **Try again**), loading and error states match
+the desktop app. The iPhone app looks up lyrics directly on LRCLIB over HTTPS
+with no account, token or device data.
 
 ## Soloist
 

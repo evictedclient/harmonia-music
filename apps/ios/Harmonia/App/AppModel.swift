@@ -26,6 +26,8 @@ final class AppModel: ObservableObject {
     let socket: SyncSocket
     let localPlayer: LocalAudioPlayer
     let remoteVisualizer: RemoteVisualizerFeed
+    let lyrics: LyricsController
+    private let systemNowPlaying: SystemNowPlaying
     private let store: SessionStore
 
     @Published var baseURL: String
@@ -40,7 +42,11 @@ final class AppModel: ObservableObject {
     @Published var devices: [DeviceSummary] = []
     @Published var wsConnected: Bool = false
     @Published var settings: HarmoniaSettings
-    @Published var playback: PlaybackSnapshot? = nil
+    @Published var playback: PlaybackSnapshot? = nil {
+        didSet {
+            syncSystemNowPlaying()
+        }
+    }
     @Published var connectDevices: [ConnectDevice] = []
     @Published var connectTarget: ConnectDevice? = nil
     @Published var likedURIs: Set<String> = []
@@ -77,6 +83,8 @@ final class AppModel: ObservableObject {
         self.socket = SyncSocket()
         self.localPlayer = LocalAudioPlayer()
         self.remoteVisualizer = RemoteVisualizerFeed()
+        self.lyrics = LyricsController()
+        self.systemNowPlaying = SystemNowPlaying()
         self.baseURL = store.baseURL
         let savedTokens = store.loadTokens()
         self.session = savedTokens
@@ -98,6 +106,33 @@ final class AppModel: ObservableObject {
         }
         localPlayer.onTrackStarted = { [weak self] track in
             self?.handleLocalTrackStarted(track)
+        }
+        lyrics.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        systemNowPlaying.onPlay = { [weak self] in
+            guard let self, self.hasActivePlayback, !self.isPlaying else { return }
+            self.togglePlayPause()
+        }
+        systemNowPlaying.onPause = { [weak self] in
+            guard let self, self.hasActivePlayback, self.isPlaying else { return }
+            self.togglePlayPause()
+        }
+        systemNowPlaying.onTogglePlayPause = { [weak self] in
+            guard let self, self.hasActivePlayback else { return }
+            self.togglePlayPause()
+        }
+        systemNowPlaying.onNext = { [weak self] in
+            guard let self, self.hasActivePlayback else { return }
+            self.skipNext()
+        }
+        systemNowPlaying.onPrevious = { [weak self] in
+            guard let self, self.hasActivePlayback else { return }
+            self.skipPrevious()
+        }
+        systemNowPlaying.onSeek = { [weak self] targetMs in
+            guard let self, self.hasActivePlayback else { return }
+            self.seek(toMs: targetMs)
         }
         socket.onMessage = { [weak self] message in
             self?.handleServerMessage(message)
@@ -500,6 +535,8 @@ final class AppModel: ObservableObject {
         lastPhoneTrackURI = nil
         likedURIs = []
         playback = nil
+        systemNowPlaying.clear()
+        lyrics.reset()
         connectSocket()
         Task { [weak self] in
             guard let self else { return }
@@ -563,6 +600,8 @@ final class AppModel: ObservableObject {
             try? await api.logout(accessToken: previousAccessToken)
         }
         playback = nil
+        systemNowPlaying.clear()
+        lyrics.reset()
         connectDevices = []
         likedURIs = []
         lastServerRevision = 0
@@ -770,6 +809,52 @@ final class AppModel: ObservableObject {
         if wsConnected {
             socket.send(.historyAppend(HistoryAppend(track: track.asTrack(), played_at: harmoniaNowMs())))
         }
+    }
+
+    private func syncSystemNowPlaying() {
+        guard hasActivePlayback, let track = currentTrack else {
+            systemNowPlaying.update(nil)
+            return
+        }
+        let localArtwork = localPlayer.isActive ? localPlayer.currentTrack?.artwork_data : nil
+        let coverURL = normalizedCoverURL(track.cover_url) ?? normalizedCoverURL(track.album.cover_url)
+        let duration = currentDurationMs()
+        let key = "\(track.uri)|\(coverURL ?? "")|\(Int(duration))|\(localArtwork?.count ?? 0)"
+        let item = SystemNowPlayingItem(
+            key: key,
+            title: track.title,
+            artist: track.artistLine,
+            album: track.album.name,
+            durationMs: duration,
+            positionMs: currentPositionMs(),
+            isPlaying: isPlaying,
+            coverURL: coverURL,
+            artworkData: localArtwork
+        )
+        systemNowPlaying.update(item)
+    }
+
+    // MARK: - Lyrics
+
+    func toggleLyrics() {
+        let track = playback?.track
+        if !lyrics.isOpen && track == nil {
+            showToast("Nothing is playing yet. Play a song to see its lyrics.", level: .info)
+            return
+        }
+        lyrics.toggle(track: track)
+    }
+
+    func closeLyrics() {
+        lyrics.close()
+    }
+
+    func retryLyrics() {
+        lyrics.retry(track: playback?.track)
+    }
+
+    func lyricsTrackChanged() {
+        lyrics.trackChanged(playback?.track)
     }
 
     func startLocalPlayback(at index: Int) {

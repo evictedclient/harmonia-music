@@ -85,6 +85,30 @@ interface ToastPayload {
   level: "info" | "success" | "warn" | "error";
   message: string;
 }
+
+interface LyricsLine {
+  time_ms: number;
+  text: string;
+}
+
+interface LyricsRequest {
+  track_name: string;
+  artist_name: string;
+  album_name: string;
+  duration_ms: number;
+}
+
+type LyricsStatus = "synced" | "plain" | "instrumental" | "not_found";
+
+interface LyricsResult {
+  status: LyricsStatus;
+  synced_lines: LyricsLine[];
+  plain_lyrics: string | null;
+  instrumental: boolean;
+  source: string;              // "LRCLIB"
+  matched_track: string | null;
+  matched_artist: string | null;
+}
 ```
 
 ## Commands
@@ -124,6 +148,7 @@ interface ToastPayload {
 | `history_clear` | `{}` | `void` |
 | `settings_update` | `{ settings: HarmoniaSettings }` | `HarmoniaSettings` (sanitized, saved locally, sent to backend WS if connected) |
 | `visualizer_set_active` | `{ active: boolean }` | `AudioStatus` (capture stays on while any remote watcher is active) |
+| `lyrics_get` | `{ track_name: string, artist_name: string, album_name: string, duration_ms: number }` | `LyricsResult` (host fetches LRCLIB `/api/get`, then `/api/search` within 5 s of the track duration; rejects with `validation_error`, `lyrics_unavailable` or `lyrics_rate_limited`) |
 | `update_check` | `{}` | `UpdateInfo` (`current_version`, `available`, `version`, `notes`, `date`) |
 | `update_install` | `{}` | `void`; downloads, verifies and installs a newer signed release, then exits/relaunches (Windows) |
 
@@ -145,6 +170,26 @@ When a remote command is acknowledged (`command_ack`), emit
 
 ### Window and background behaviour
 
+- The main window is undecorated (`decorations: false`, `shadow: true`,
+  `backgroundColor: "#06141B"`). `index.html` draws a 36 px `header.titlebar`
+  (drag region, brand mark, minimise / maximise / close); `src/titlebar.ts`
+  uses `getCurrentWindow()` and keeps the maximise/restore icon and label in
+  sync via `isMaximized()` and `onResized`. The capability grants only
+  `core:window:allow-start-dragging`, `allow-minimize`,
+  `allow-toggle-maximize` and `allow-close` (plus the default window
+  read/toggle permissions). On Windows the host calls
+  `DwmSetWindowAttribute(..., DWMWA_WINDOW_CORNER_PREFERENCE,
+  DWMWCP_ROUND)` so the window corners are rounded. The close button calls
+  `win.close()`, which still reaches the `CloseRequested` → hide-to-tray
+  handler below.
+- Windows media session (`media_session.rs`, Windows only) mirrors each
+  playback snapshot into SMTC: title, artist, album, status, timeline, and
+  the track cover as the display updater thumbnail
+  (`RandomAccessStreamReference::CreateFromUri` for an HTTPS cover URL of at
+  most 2048 characters, falling back to the album cover when the track cover
+  is missing or unusable). SMTC button and
+  seek events route through the same local Soloist / remote owner path as
+  `player_command`.
 - Closing the `main` window is intercepted (`CloseRequested` → `hide()`); the
   process, Soloist child, sync WebSocket and tray icon keep running. Because
   `document.hidden` does not change for a hidden Tauri window, the host also
@@ -194,6 +239,23 @@ When a remote command is acknowledged (`command_ack`), emit
 - `update_check` and the background loop use `tauri-plugin-updater`; failure
   is logged and retried silently in the background, while manual checks return
   `update_check_failed`/`update_failed` errors for toasts.
+
+### Lyrics lookup
+
+- `lyrics_get` runs in the Rust host because the WebView CSP allows only IPC
+  connections. It sends URL-encoded `track_name`, `artist_name`, optional
+  `album_name` and rounded `duration` to `https://lrclib.net/api/get` with
+  User-Agent `Harmonia/<version> (https://github.com/evictedclient/harmonia-music)`
+  and an 8 s timeout; on 404 (or an empty result) it calls `/api/search` and
+  picks the closest result whose duration is within 5 s of the track,
+  preferring entries with lyrics over instrumentals. A 429 returns
+  `lyrics_rate_limited` with any `Retry-After` seconds in the message;
+  network and 5xx errors return `lyrics_unavailable`; empty, overlong or
+  control-character metadata returns `validation_error`. No tokens, account
+  or device data are sent.
+- Synced timestamps are parsed in Rust (multiple timestamps per line and
+  enhanced word tags handled) into `synced_lines`. The UI caches results in
+  memory per `${uri}|${duration_ms}` and never calls LRCLIB from JavaScript.
 
 ## Events (Rust → UI)
 
@@ -254,6 +316,7 @@ export interface Bridge {
   historyClear(): Promise<void>;
   settingsUpdate(settings: HarmoniaSettings): Promise<HarmoniaSettings>;
   visualizerSetActive(active: boolean): Promise<AudioStatus>;
+  lyricsGet(input: LyricsRequest): Promise<LyricsResult>;
   updateCheck(): Promise<UpdateInfo>;
   updateInstall(): Promise<void>;
   on<T>(event: HarmoniaEventName, handler: (payload: T) => void): Promise<() => void>;
@@ -271,6 +334,6 @@ with locally generated SVG covers, a simulated playback clock, working
 search/filter, settings persistence in `localStorage`, a fake visualizer
 stream generated from musical noise (clearly flagged ambient), and simulated
 pairing/soloist/catalog responses. This lets `npm run dev` show every state
-for design review. Production build must dead-code-eliminate it: guard with
+for design review, plus deterministic synced lyrics (14 lines over the track duration after a 320 ms delay) for `lyricsGet`. Production build must dead-code-eliminate it: guard with
 `if (import.meta.env.DEV && !isTauri())`, never use it as fallback in a Tauri
 window or in `npm run build`.

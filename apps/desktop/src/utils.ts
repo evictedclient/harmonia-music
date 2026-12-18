@@ -67,12 +67,72 @@ export function cssEscape(value: string): string {
   return value.replace(/["\\]/g, "\\$&");
 }
 
-export function cover(url: string | null | undefined, title: string, cls = ""): string {
+export function cover(url: string | null | undefined, title: string, cls = "", opts: { eager?: boolean } = {}): string {
   const monogram = esc((title || "?").trim().slice(0, 1).toUpperCase());
+  const loading = opts.eager ? "eager" : "lazy";
   const img = url
-    ? `<img class="cover-img" src="${esc(url)}" alt="" loading="lazy" draggable="false" />`
+    ? `<img class="cover-img" src="${esc(url)}" alt="" loading="${loading}" draggable="false" />`
     : "";
   return `<span class="cover ${cls}" data-cover><span class="cover-mono" aria-hidden="true">${monogram}</span>${img}</span>`;
+}
+
+/**
+ * Keep the large stage sleeve DOM stable for the current track. Re-rendering
+ * unrelated UI (heart, visualiser mode, queue) must not replace the loaded
+ * cover image, otherwise the big sleeve flashes/changes artwork. Only rebuild
+ * the sleeve when the track changes (or there was no sleeve yet), and fill in
+ * a missing image without swapping an image that is already on screen.
+ */
+export function syncSleeveArt(
+  host: HTMLElement,
+  track: Track | null,
+  idleHtml: string,
+  build: (track: Track) => string,
+  update?: (root: HTMLElement, track: Track) => void,
+): void {
+  const key = track ? track.uri : "__idle__";
+  if (host.dataset.sleeveKey !== key || !host.firstElementChild) {
+    host.dataset.sleeveKey = key;
+    host.dataset.sleeveUrl = track?.cover_url ?? "";
+    host.innerHTML = track ? build(track) : idleHtml;
+    return;
+  }
+  if (!track) return;
+  update?.(host, track);
+  const coverEl = host.querySelector<HTMLElement>("[data-cover]");
+  if (!coverEl) return;
+  const url = track.cover_url ?? "";
+  if (!url || url === host.dataset.sleeveUrl) return;
+  host.dataset.sleeveUrl = url;
+  // A sleeve image is already showing for this track (possibly the cover art
+  // the user expects): never swap its src while interacting with the UI. Only
+  // add artwork when the snapshot first arrived without any image.
+  if (coverEl.querySelector("img.cover-img")) return;
+  const img = document.createElement("img");
+  img.className = "cover-img";
+  img.src = url;
+  img.alt = "";
+  img.draggable = false;
+  img.loading = "eager";
+  coverEl.classList.remove("is-missing");
+  coverEl.appendChild(img);
+}
+
+/** Index of the last synced lyric line at or before `positionMs`, or -1. */
+export function activeLyricIndex(lines: { time_ms: number }[], positionMs: number): number {
+  let lo = 0;
+  let hi = lines.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (lines[mid].time_ms <= positionMs) {
+      found = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return found;
 }
 
 export function clamp(value: number, min: number, max: number): number {

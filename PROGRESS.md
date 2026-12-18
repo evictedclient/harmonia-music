@@ -2,6 +2,99 @@
 
 Updated: 2026-12-18
 
+## Unreleased — custom window frame, stage cover, lyrics, media cover, iOS parity
+
+- Custom Windows title bar: `tauri.conf.json` sets `decorations: false`,
+  `shadow: true` and `backgroundColor: "#06141B"`; on Windows 11 the host
+  calls `DwmSetWindowAttribute` with `DWMWA_WINDOW_CORNER_PREFERENCE` /
+  `DWMWCP_ROUND` so the window corners are rounded. `index.html` wraps the app
+  in `.app-frame` (`--window-radius: 8px`, abyss/harbour background) with a
+  36 px `header.titlebar` (`--title-h`) holding the brand mark, wordmark and
+  minimise / maximise / close buttons; `src/titlebar.ts` wires the Tauri
+  window API, swaps the maximise label with window state and stays inert in
+  the browser preview. `capabilities/default.json` grants only the window
+  permissions the bar uses (start dragging, minimise, toggle maximise, close).
+  Full-height fixed layers (stage overlay, queue drawer, modals, account
+  menu, mobile rail and sign-in atmosphere) start below the title bar, so the
+  bar keeps one colour.
+- Fixed the big Stage overlay cover bug: `updateStage` and
+  `updateStageOverlay` now use `syncSleeveArt` (`src/utils.ts`) and keep the
+  existing sleeve `<img>` while the same track URI is shown. Only a track
+  change or a missing sleeve rebuilds the art, and the big sleeves load
+  eagerly (`cover(..., { eager: true })`). Heart, visualiser mode, palette and
+  other UI interactions no longer swap the cover for the album art.
+- Windows media-session cover art: `media_session.rs` now sets the SMTC
+  display updater thumbnail from the track cover (`track.cover_url`, falling
+  back to `track.album.cover_url` when the track URL is missing or not
+  HTTPS) with `RandomAccessStreamReference::CreateFromUri`, after checking
+  that the URL is HTTPS with a host and at most 2048 characters. The Windows media overlay and
+  other apps that read media sessions can now show the artwork instead of a
+  generic note icon. The track key includes the cover URL, so a late or
+  changed cover refreshes the session; enabled the `windows` crate
+  `Storage_Streams` feature (no lockfile change).
+- Lyrics: new `apps/desktop/src-tauri/src/lyrics.rs` and `lyrics_get` command
+  look up lyrics on LRCLIB (`/api/get`, then `/api/search` fallback within 5 s
+  of the track duration, 8 s request timeout, `Retry-After` on 429, descriptive
+  User-Agent; no API key; search candidates with no duration are skipped
+  when the track duration is known). The parser handles `[mm:ss.xx]`, `[mm:ss.xxx]`,
+  `[mm:ss]`, `[hh:mm:ss.xx]`, multiple timestamps per line and enhanced word
+  tags; 6 unit tests pass. The UI adds a Lyrics card to the Resonance stage
+  sidebar and the full Stage overlay: synced lines are click-to-seek buttons,
+  the active line is highlighted and auto-scrolled every 250 ms tick, and
+  plain text, instrumental, not found, loading and error states are handled;
+  not-found and failed lookups show Try again, and not-found results are not
+  cached. Toggle it from the dock, stage header, overlay, the card's X, or
+  `L`; `Esc` closes it when no overlay is open.
+- iOS parity: new `apps/ios/Harmonia/Audio/SystemNowPlaying.swift` is the single
+  owner of `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter`; `AppModel`
+  publishes title, artist, album, elapsed time, rate and artwork for local
+  files, Spotify on the iPhone (Connect target) and PC-owned playback. Local
+  files use embedded art; remote tracks load the HTTPS track cover (album
+  cover fallback, same URL limits as the Windows host) with an in-memory
+  cache. Lock-screen play/pause/toggle, next, previous and seek call the same
+  `AppModel` command paths; idle playback and sign-out clear the session.
+  `LocalAudioPlayer` no longer registers its own MediaPlayer handlers. New
+  `Core/LyricsController.swift` and `Views/LyricsView.swift` add an LRCLIB
+  lyrics card to iOS Now Playing (speech-bubble toggle in the top bar; replaces
+  the visualiser controls and Up next while open): `/api/get` then `/api/search`
+  fallback, same 5 s duration filter, `Retry-After` and User-Agent as the
+  desktop host, LRC parser with multiple timestamps and enhanced word tags,
+  synced line highlight/auto-scroll every 250 ms, click-to-seek, plain,
+  instrumental, not-found + Try again, loading and error states; found results
+  are cached in memory per track URI + duration, not-found results are not.
+- Checks: `cargo test --locked` passed all 11 desktop unit tests (6 lyrics,
+  3 config, 2 media session) and `cargo check --locked` passed in
+  `apps/desktop/src-tauri`; `npm run build` (`tsc --noEmit && vite build`) and
+  `npm run tauri build -- --debug --no-bundle` passed (debug app built with
+  the new capabilities/config, not launched).
+  Browser fixture preview (1440×900,
+  2026-12-18): title bar renders at 36 px above the workspace; the Stage
+  overlay starts below the bar; the same sleeve `<img>` node kept
+  `/covers/velvet-static.svg` after the overlay heart click and after a
+  visualiser mode change; lyrics loaded 14 synced lines with the active line
+  highlighted and scrolled into view; clicking line 13 seeked playback to
+  that line's timestamp (active line moved to it); cover `<img>` and lyrics
+  DOM both survived a heart click while lyrics were open; console had no
+  errors.
+- iOS checks: the Windows PC has no Swift or Xcode toolchain, so the Swift
+  changes were not compiled locally; the manual macOS `iOS unsigned IPA`
+  workflow is used to check the build (result recorded in the vault dev log),
+  and the new iOS flows were not run on a phone or simulator.
+- Audit pass: `pick_best` no longer lets candidates with no duration outrank
+  a close-duration match when the track duration is known (covered in the
+  existing unit test); `not_found` results are no longer cached and show Try
+  again; duplicate lyrics updates were removed from `refreshLyricsUi` and
+  `renderPlaybackUI`; docs were corrected for Esc order, lyric fonts/colours
+  and security wording. All checks above and the debug Tauri build were re-run
+  after these fixes.
+- Not checked: the custom title bar in a running Tauri app (drag, minimise,
+  maximise/restore, close-to-tray, Windows 11 DWM rounded corners), live
+  LRCLIB lookup through the Tauri host, the plain/instrumental/not-found/error
+  lyrics states in a real window, the cover thumbnail in the Windows media
+  overlay or another media-session reader, the 900×620 minimum window size,
+  and the iOS Now Playing artwork/commands and lyrics card on a phone or
+  simulator.
+
 ## Release v0.2.6
 
 - `harmonia-audio` now normalises

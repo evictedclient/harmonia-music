@@ -25,6 +25,7 @@ import type {
   HomeFeed,
   LibrarySnapshot,
   LibraryTab,
+  LyricsResult,
   Page,
   PairingSession,
   PlaybackSnapshot,
@@ -42,7 +43,7 @@ import type {
   VisualizerMode,
   VisualizerPalette,
 } from "./types";
-import { renderPage, renderSignin, renderAccountMenu, renderContextMenu, renderQueueDrawer, renderSettingsModal, renderDevicesModal, renderCreatePlaylistModal, renderAddToPlaylistModal, renderAddTracksModal, renderConfirmModal, renderToasts, stageOverlaySkeleton, updateStageOverlay, renderRail, renderTopbarRight, renderDock, updateStage } from "./ui";
+import { renderPage, renderSignin, renderAccountMenu, renderContextMenu, renderQueueDrawer, renderSettingsModal, renderDevicesModal, renderCreatePlaylistModal, renderAddToPlaylistModal, renderAddTracksModal, renderConfirmModal, renderToasts, stageOverlaySkeleton, updateStageOverlay, renderRail, renderTopbarRight, renderDock, updateStage, updateLyricsUi, updateLyricsHighlight } from "./ui";
 import {
   clamp,
   cssEscape,
@@ -145,6 +146,10 @@ export class App {
   // UI state
   stageVisible = typeof window !== "undefined" && window.innerWidth >= 1160;
   stageExpanded = false;
+  lyricsOpen = false;
+  lyricsResult: LyricsResult | null = null;
+  lyricsLoading = false;
+  lyricsError: string | null = null;
   queueOpen = false;
   settingsOpen = false;
   settingsTab: SettingsTab = "playback";
@@ -194,6 +199,9 @@ export class App {
   private systemReduceMotion = false;
   private lastShape = "none";
   private initialized = false;
+  private lyricsKey = "";
+  private lyricsRequestId = 0;
+  private lyricsCache = new Map<string, LyricsResult>();
 
   // ------------------------------------------------------------------ init
 
@@ -392,6 +400,13 @@ export class App {
     this.savedMap.clear();
     this.searchInputValue = "";
     this.lastShape = "none";
+    this.lyricsRequestId += 1;
+    this.lyricsOpen = false;
+    this.lyricsKey = "";
+    this.lyricsResult = null;
+    this.lyricsLoading = false;
+    this.lyricsError = null;
+    this.lyricsCache.clear();
   }
 
   private resetCaches(): void {
@@ -907,6 +922,7 @@ export class App {
           <div class="stage-head">
             <div class="stage-heading"><span class="stage-mark"></span><span>Resonance stage</span></div>
             <div class="stage-head-actions">
+              <button type="button" class="icon-btn stage-lyrics-btn" data-action="toggle:lyrics" aria-label="Show lyrics" aria-pressed="false" title="Lyrics (L)">${icon("lyrics", "", 18)}</button>
               <button type="button" class="icon-btn" data-action="stage:expand" aria-label="Open full stage" title="Open full stage">${icon("expand", "", 18)}</button>
               <button type="button" class="icon-btn" data-action="toggle:stage" aria-label="Hide stage" title="Hide stage">${icon("x", "", 18)}</button>
             </div>
@@ -920,6 +936,7 @@ export class App {
           <div class="stage-info" id="stage-info"></div>
           <div class="stage-controls" id="stage-controls"></div>
           <div class="stage-queue" id="stage-queue"></div>
+          <div class="stage-lyrics" id="stage-lyrics" hidden></div>
         </aside>
         <footer class="dock" id="dock" aria-label="Player"></footer>
       </div>
@@ -1047,6 +1064,7 @@ export class App {
 
   private renderPlaybackUI(): void {
     if (!this.workspaceMounted()) return;
+    if (this.lyricsOpen) this.ensureLyrics();
     updateStage(this);
     this.renderDock();
     this.updateStageOverlayIfOpen();
@@ -1191,6 +1209,7 @@ export class App {
       input.style.setProperty("--fill", `${pct.toFixed(2)}%`);
       input.setAttribute("aria-valuetext", `${this.fmt(pos)} of ${this.fmt(dur)}`);
     });
+    if (this.lyricsOpen) updateLyricsHighlight(this);
   }
 
   private fmt(ms: number): string {
@@ -1678,6 +1697,103 @@ export class App {
     this.renderQueueHost();
     this.renderMenuHost();
     this.renderOverlays();
+  }
+
+  toggleLyrics(): void {
+    const track = this.playback?.track ?? null;
+    if (!this.lyricsOpen && !track) {
+      this.toast("info", "Nothing is playing yet. Play a song to see its lyrics.");
+      return;
+    }
+    this.lyricsOpen = !this.lyricsOpen;
+    if (this.lyricsOpen) {
+      this.lyricsError = null;
+      // The lyrics card lives in the stage panel/overlay. At widths where the
+      // sidebar stage is hidden, open it so the card is visible.
+      if (!this.stageExpanded && !this.stageVisible && typeof window !== "undefined" && window.innerWidth >= 900) {
+        this.stageVisible = true;
+        this.updateWorkspaceClasses();
+      }
+      this.ensureLyrics();
+    } else {
+      this.lyricsRequestId += 1;
+      this.lyricsLoading = false;
+    }
+    this.refreshLyricsUi();
+  }
+
+  private refreshLyricsUi(): void {
+    if (!this.workspaceMounted()) return;
+    updateStage(this);
+    this.updateStageOverlayIfOpen();
+    this.renderDock();
+  }
+
+  private updateLyricsViews(): void {
+    if (!this.workspaceMounted()) return;
+    updateLyricsUi(this);
+  }
+
+  private ensureLyrics(): void {
+    const track = this.playback?.track ?? null;
+    if (!track) {
+      this.lyricsRequestId += 1;
+      this.lyricsKey = "";
+      this.lyricsResult = null;
+      this.lyricsLoading = false;
+      this.lyricsError = null;
+      return;
+    }
+    const key = `${track.uri}|${track.duration_ms}`;
+    if (this.lyricsKey === key && (this.lyricsLoading || this.lyricsResult || this.lyricsError)) return;
+    this.lyricsKey = key;
+    const cached = this.lyricsCache.get(key);
+    if (cached) {
+      this.lyricsRequestId += 1;
+      this.lyricsResult = cached;
+      this.lyricsLoading = false;
+      this.lyricsError = null;
+      return;
+    }
+    const requestId = ++this.lyricsRequestId;
+    this.lyricsResult = null;
+    this.lyricsError = null;
+    this.lyricsLoading = true;
+    const artist = track.artists.map((a) => a.name).join(", ");
+    this.bridge
+      .lyricsGet({
+        track_name: track.title,
+        artist_name: artist,
+        album_name: track.album.name,
+        duration_ms: track.duration_ms,
+      })
+      .then((result) => {
+        if (requestId !== this.lyricsRequestId || !this.lyricsOpen) return;
+        this.lyricsLoading = false;
+        this.lyricsResult = result;
+        if (result.status !== "not_found") this.lyricsCache.set(key, result);
+        this.updateLyricsViews();
+      })
+      .catch((error) => {
+        if (requestId !== this.lyricsRequestId || !this.lyricsOpen) return;
+        this.lyricsLoading = false;
+        this.lyricsResult = null;
+        this.lyricsError = errorMessage(error);
+        this.updateLyricsViews();
+      });
+  }
+
+  retryLyrics(): void {
+    const track = this.playback?.track ?? null;
+    if (!this.lyricsOpen || !track) return;
+    this.lyricsCache.delete(`${track.uri}|${track.duration_ms}`);
+    this.lyricsKey = "";
+    this.lyricsRequestId += 1;
+    this.lyricsError = null;
+    this.lyricsResult = null;
+    this.lyricsLoading = false;
+    this.ensureLyrics();
+    this.updateLyricsViews();
   }
 
   openStageOverlay(): void {
@@ -2398,6 +2514,10 @@ export class App {
         this.renderQueueHost();
         return;
       }
+      if (this.lyricsOpen && !this.stageExpanded) {
+        this.toggleLyrics();
+        return;
+      }
       if (this.stageExpanded) {
         this.closeStageOverlay();
         return;
@@ -2457,6 +2577,9 @@ export class App {
       }
       case "v":
         this.toggleStage();
+        break;
+      case "l":
+        this.toggleLyrics();
         break;
       default:
         break;
@@ -2615,6 +2738,18 @@ export class App {
         break;
       case "player:queue":
         this.openQueue();
+        break;
+      case "toggle:lyrics":
+        this.toggleLyrics();
+        break;
+      case "lyrics:close":
+        if (this.lyricsOpen) this.toggleLyrics();
+        break;
+      case "lyrics:retry":
+        this.retryLyrics();
+        break;
+      case "lyrics:seek":
+        if (ds.time) await this.seekTo(Number(ds.time));
         break;
       case "toggle:saved":
         if (ds.uri) await this.toggleSaved(ds.uri);

@@ -9,7 +9,27 @@
     <title>Harmonia</title>
   </head>
   <body>
-    <div id="app" aria-live="off"></div>
+    <div class="app-frame" id="app-frame">
+      <header class="titlebar" id="titlebar" data-tauri-drag-region>
+        <div class="titlebar-brand" data-tauri-drag-region>
+          <span class="titlebar-mark" id="titlebar-mark" data-tauri-drag-region></span>
+          <span class="titlebar-name" data-tauri-drag-region>Harmonia</span>
+        </div>
+        <div class="titlebar-controls">
+          <button type="button" class="titlebar-btn" data-window-action="minimize" tabindex="-1" aria-label="Minimize" title="Minimize">
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5h10" stroke="currentColor" stroke-width="1" /></svg>
+          </button>
+          <button type="button" class="titlebar-btn" data-window-action="toggle-maximize" tabindex="-1" aria-label="Maximize" title="Maximize">
+            <svg class="icon-max" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" rx="1" fill="none" stroke="currentColor" stroke-width="1" /></svg>
+            <svg class="icon-restore" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.5" y="2.5" width="7" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1" /><path d="M2.5 2.5v-1a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1" fill="none" stroke="currentColor" stroke-width="1" /></svg>
+          </button>
+          <button type="button" class="titlebar-btn is-close" data-window-action="close" tabindex="-1" aria-label="Close" title="Close">
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9" stroke="currentColor" stroke-width="1" /></svg>
+          </button>
+        </div>
+      </header>
+      <div id="app" aria-live="off"></div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

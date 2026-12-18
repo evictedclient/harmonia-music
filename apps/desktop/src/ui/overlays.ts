@@ -16,8 +16,10 @@ import {
   fmtTime,
   iconButton,
   platformIcon,
+  syncSleeveArt,
 } from "../utils";
 import { VISUALIZER_MODES, VISUALIZER_PALETTES } from "../visualizer";
+import { updateLyricsUi } from "./lyrics";
 
 // ------------------------------------------------------------ account menu
 
@@ -86,6 +88,7 @@ export function stageOverlaySkeleton(): string {
       <div class="so-right">
         <div class="so-controls" id="so-controls"></div>
         <div class="so-viz" id="so-viz"></div>
+        <div class="so-lyrics" id="so-lyrics" hidden></div>
         <div class="so-queue" id="so-queue"></div>
       </div>
     </div>
@@ -173,9 +176,15 @@ export function updateStageOverlay(app: App): void {
   const queue = root.querySelector<HTMLElement>("#so-queue");
   if (source) source.innerHTML = sourceBadgesHtml(app);
   if (art) {
-    art.innerHTML = track
-      ? `<button type="button" class="so-sleeve" data-action="open:album" data-id="${esc(track.album.id)}" aria-label="Open album ${esc(track.album.name)}">${cover(track.cover_url, track.title, "cover-so")}</button><div class="so-sleeve-glow" aria-hidden="true"></div>`
-      : `<div class="so-idle">${brandMark(120)}</div>`;
+    const buildOverlaySleeve = (t: { album: { id: string; name: string }; cover_url: string | null; title: string }) =>
+      `<button type="button" class="so-sleeve" data-action="open:album" data-id="${esc(t.album.id)}" aria-label="Open album ${esc(t.album.name)}">${cover(t.cover_url, t.title, "cover-so", { eager: true })}</button><div class="so-sleeve-glow" aria-hidden="true"></div>`;
+    syncSleeveArt(art, track, `<div class="so-idle">${brandMark(120)}</div>`, buildOverlaySleeve, (root, t) => {
+      const sleeve = root.querySelector<HTMLButtonElement>(".so-sleeve");
+      if (sleeve) {
+        sleeve.dataset.id = t.album.id;
+        sleeve.setAttribute("aria-label", `Open album ${t.album.name}`);
+      }
+    });
   }
   if (info) {
     if (track) {
@@ -190,10 +199,11 @@ export function updateStageOverlay(app: App): void {
     }
   }
   if (controls) {
-    controls.innerHTML = `${seekHtml(app)}${transportHtml(app, true)}<div class="so-meta-row">${volumeHtml(app)}<button type="button" class="icon-btn" data-action="player:queue" aria-label="Open queue" title="Queue">${icon("queue", "", 20)}</button></div>`;
+    controls.innerHTML = `${seekHtml(app)}${transportHtml(app, true)}<div class="so-meta-row">${volumeHtml(app)}<div class="so-meta-actions"><button type="button" class="icon-btn ${app.lyricsOpen ? "is-active" : ""}" data-action="toggle:lyrics" aria-label="${app.lyricsOpen ? "Hide lyrics" : "Show lyrics"}" aria-pressed="${app.lyricsOpen}" title="${app.lyricsOpen ? "Hide lyrics (L)" : "Lyrics (L)"}">${icon("lyrics", "", 20)}</button><button type="button" class="icon-btn" data-action="player:queue" aria-label="Open queue" title="Queue">${icon("queue", "", 20)}</button></div></div>`;
   }
   if (viz) viz.innerHTML = vizControlsHtml(app, "Stage overlay");
   if (queue) {
+    queue.hidden = app.lyricsOpen;
     const up = pb?.queue.upcoming ?? [];
     queue.innerHTML = `<div class="stage-queue-head"><span>Up next</span><button type="button" class="link-subtle" data-action="player:queue">Queue</button></div>${
       up.length
@@ -206,6 +216,7 @@ export function updateStageOverlay(app: App): void {
         : `<p class="stage-q-empty">The queue is empty.</p>`
     }`;
   }
+  updateLyricsUi(app);
 }
 
 // ---------------------------------------------------------------- queue drawer

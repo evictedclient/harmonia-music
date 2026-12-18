@@ -845,6 +845,18 @@ pub async fn visualizer_set_active(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn lyrics_get(
+    state: Host<'_>,
+    track_name: String,
+    artist_name: String,
+    album_name: String,
+    duration_ms: i64,
+) -> Result<crate::lyrics::LyricsResult, BridgeError> {
+    let state = host(&state);
+    crate::lyrics::fetch(&state, &track_name, &artist_name, &album_name, duration_ms).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn update_check(app: AppHandle) -> Result<crate::updater::UpdateInfo, BridgeError> {
     crate::updater::check_for_update(&app).await
 }

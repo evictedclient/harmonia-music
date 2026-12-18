@@ -118,6 +118,19 @@ Spotify client secret and vault master key). The Caddy container receives only
   (HTTPS, or HTTP only for loopback) before opening the system browser.
 - WebView CSP restricts scripts to the bundled app, styles/fonts/images to
   local/self/HTTPS images, and connections to Tauri IPC.
+- Lyrics lookup (`lyrics_get`) runs in the Rust host against
+  `https://lrclib.net/api` only, because CSP blocks webview fetch. It sends the
+  track title, artist, album and duration, never tokens, account or device
+  ids; inputs are checked for length and control characters, and requests
+  time out after 8 s.
+- The Windows media session exposes the now-playing title, artist, album,
+  timeline and a validated HTTPS cover URL to local media-session readers.
+  Windows fetches the cover image from that URL when a reader asks for it; no
+  tokens, file paths or device ids are published, and non-HTTPS or overlong
+  cover URLs are ignored.
+- Window controls are limited to the custom title bar: dragging, minimise,
+  toggle maximise and close permissions for the `main` window only; close
+  still goes through the hide-to-tray handler.
 - Soloist is started with `--ws 127.0.0.1:0`; its port is read from the
   private data directory after launch. The local API is never exposed on a
   LAN interface.

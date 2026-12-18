@@ -2,8 +2,10 @@
 //!
 //! Publishes the synced now-playing snapshot to Windows so the media overlay,
 //! hardware media keys and apps that read media sessions can detect and control
-//! Harmonia playback. Button presses are routed back to the local Soloist or to
-//! the remote playback owner.
+//! Harmonia playback. The track cover is published as the session thumbnail so
+//! other apps that read media sessions show the artwork instead of a placeholder
+//! note icon. Button presses are routed back to the local Soloist or to the
+//! remote playback owner.
 
 #[cfg(target_os = "windows")]
 mod platform {
@@ -13,13 +15,14 @@ mod platform {
     use std::sync::OnceLock;
     use tauri::{AppHandle, Manager};
     use windows::core::{factory, HSTRING};
-    use windows::Foundation::{TimeSpan, TypedEventHandler};
+    use windows::Foundation::{TimeSpan, TypedEventHandler, Uri};
     use windows::Media::{
         MediaPlaybackStatus, MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs,
         SystemMediaTransportControls, SystemMediaTransportControlsButton,
         SystemMediaTransportControlsButtonPressedEventArgs,
         SystemMediaTransportControlsTimelineProperties,
     };
+    use windows::Storage::Streams::RandomAccessStreamReference;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
     use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
@@ -66,11 +69,50 @@ mod platform {
         }
     }
 
-    fn run(
-        app: AppHandle,
-        hwnd: isize,
-        rx: mpsc::Receiver<Update>,
-    ) -> windows::core::Result<()> {
+    /// Return a validated HTTPS cover URL. Windows only loads thumbnails from
+    /// http, https, ms-appx and ms-appdata URIs; Harmonia covers must be HTTPS.
+    fn cover_uri(cover_url: Option<&str>) -> Option<String> {
+        let raw = cover_url?.trim();
+        if raw.is_empty() || raw.len() > 2048 {
+            return None;
+        }
+        let parsed = url::Url::parse(raw).ok()?;
+        if parsed.scheme() != "https" || parsed.host_str().is_none() {
+            return None;
+        }
+        Some(parsed.to_string())
+    }
+
+    /// Pick the first usable cover URL: the track cover, then the album cover.
+    fn resolve_cover(track_cover: Option<&str>, album_cover: Option<&str>) -> Option<String> {
+        cover_uri(track_cover).or_else(|| cover_uri(album_cover))
+    }
+
+    /// Build the SMTC thumbnail reference from a validated HTTPS cover URL.
+    /// Windows fetches the image when a media-session reader opens the stream.
+    fn cover_thumbnail(cover_url: &str) -> Option<RandomAccessStreamReference> {
+        let uri = Uri::CreateUri(&HSTRING::from(cover_url)).ok()?;
+        RandomAccessStreamReference::CreateFromUri(&uri).ok()
+    }
+
+    fn display_key(
+        uri: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        cover_url: Option<&str>,
+    ) -> String {
+        format!(
+            "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+            uri,
+            title,
+            artist,
+            album,
+            cover_url.unwrap_or("")
+        )
+    }
+
+    fn run(app: AppHandle, hwnd: isize, rx: mpsc::Receiver<Update>) -> windows::core::Result<()> {
         // SAFETY: initializes COM for this dedicated thread; failure when COM
         // is already initialized is harmless.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -153,7 +195,15 @@ mod platform {
             };
             let artist = track.artist_line();
             let album = track.album.name.clone();
-            let key = format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", track.uri, track.title, artist, album);
+            let cover_url =
+                resolve_cover(track.cover_url.as_deref(), track.album.cover_url.as_deref());
+            let key = display_key(
+                &track.uri,
+                &track.title,
+                &artist,
+                &album,
+                cover_url.as_deref(),
+            );
             if showing_track.as_deref() != Some(key.as_str()) {
                 let _ = controls.SetIsEnabled(true);
                 let _ = updater.ClearAll();
@@ -163,6 +213,18 @@ mod platform {
                     let _ = music.SetTitle(&HSTRING::from(track.title.clone()));
                     let _ = music.SetArtist(&HSTRING::from(artist));
                     let _ = music.SetAlbumTitle(&HSTRING::from(album));
+                }
+                if let Some(cover_url) = cover_url.as_deref() {
+                    match cover_thumbnail(cover_url) {
+                        Some(thumbnail) => {
+                            if let Err(err) = updater.SetThumbnail(&thumbnail) {
+                                tracing::debug!(error = %err, "could not set Windows media thumbnail");
+                            }
+                        }
+                        None => {
+                            tracing::debug!("could not create Windows media thumbnail reference");
+                        }
+                    }
                 }
                 let _ = updater.Update();
                 showing_track = Some(key);
@@ -232,6 +294,79 @@ mod platform {
                 command_id,
                 command,
             });
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn cover_uri_accepts_only_https_urls() {
+            assert_eq!(
+                cover_uri(Some(" https://i.scdn.co/image/abc ")),
+                Some("https://i.scdn.co/image/abc".into())
+            );
+            assert_eq!(cover_uri(Some("http://i.scdn.co/image/abc")), None);
+            assert_eq!(cover_uri(Some("file:///C:/cover.png")), None);
+            assert_eq!(cover_uri(Some("data:image/png;base64,AAAA")), None);
+            assert_eq!(cover_uri(Some("   ")), None);
+            assert_eq!(cover_uri(None), None);
+            let too_long = format!("https://i.scdn.co/{}", "a".repeat(2048));
+            assert_eq!(cover_uri(Some(&too_long)), None);
+            assert_eq!(
+                resolve_cover(
+                    Some("http://i.scdn.co/bad"),
+                    Some("https://i.scdn.co/album")
+                ),
+                Some("https://i.scdn.co/album".into())
+            );
+            assert_eq!(
+                resolve_cover(
+                    Some("https://i.scdn.co/track"),
+                    Some("https://i.scdn.co/album")
+                ),
+                Some("https://i.scdn.co/track".into())
+            );
+            assert_eq!(resolve_cover(Some("file:///x"), Some("not a url")), None);
+            assert_eq!(resolve_cover(None, None), None);
+            assert_eq!(
+                display_key(
+                    "spotify:track:1",
+                    "Song",
+                    "Artist",
+                    "Album",
+                    Some("https://a/1")
+                ),
+                "spotify:track:1\u{1f}Song\u{1f}Artist\u{1f}Album\u{1f}https://a/1"
+            );
+            assert_ne!(
+                display_key(
+                    "spotify:track:1",
+                    "Song",
+                    "Artist",
+                    "Album",
+                    Some("https://a/1")
+                ),
+                display_key(
+                    "spotify:track:1",
+                    "Song",
+                    "Artist",
+                    "Album",
+                    Some("https://a/2")
+                )
+            );
+        }
+
+        #[test]
+        fn builds_thumbnail_reference_for_https_cover() {
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            assert!(cover_thumbnail(
+                "https://i.scdn.co/image/ab67616d0000b273000000000000000000000000"
+            )
+            .is_some());
+            assert!(cover_thumbnail("").is_none());
+            assert!(cover_thumbnail("not a uri").is_none());
         }
     }
 }

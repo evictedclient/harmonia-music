@@ -8,10 +8,16 @@ all Rust.
 - **Windows desktop** — Tauri 2 + Rust + lightweight TypeScript UI. Plays
   through the user's own Spotify Soloist daemon, renders real-time visuals from
   Soloist's own audio with WASAPI process loopback and a Rust FFT analyser, and
-  syncs through the backend.
+  syncs through the backend. The window uses its own rounded title bar, and the
+  Resonance stage and full Stage view can show synced or plain lyrics from
+  [LRCLIB](https://lrclib.net).
 - **iPhone companion** — SwiftUI app with QR login/pairing, real-time remote
   control, Spotify Connect handoff, independent playback through the official
   Spotify app, and an offline local-file player with live FFT visualiser.
+  Now Playing / Lock Screen / Control Center show the current track metadata
+  and cover art for every playback source (local files, Spotify on the iPhone
+  and PC-owned playback), and Now Playing has the same LRCLIB lyrics card as
+  the desktop app.
 - **Backend** — single-binary Axum + SQLite service that brokers Spotify OAuth,
   encrypts tokens at rest, pairs devices by QR, syncs playback state, settings,
   queues and history over WebSockets, and proxies Connect controls. Runs on a
