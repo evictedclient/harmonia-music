@@ -2,7 +2,82 @@
 
 Updated: 2026-12-18
 
-## Release v0.3.2 — reliable media-key routing and iPhone library polish (latest)
+## Release v0.4.1 — Spotify songs on the iPhone with no upload (latest)
+
+- Feature (v0.4.0, tag `v0.4.0` on `c489200`, superseded by v0.4.1): Spotify
+  songs now play on the iPhone through the official Spotify app via Spotify
+  Connect, with no upload and no PC.
+  - iPhone (`AppModel.swift`): tapping a Spotify song, album, playlist or
+    artist when `activeRoute == .none` calls `ensurePhoneSpotifyTarget`:
+    claim this iPhone as playback device if needed, refresh
+    `/v1/playback/connect-devices`, pick the official Spotify app on this
+    iPhone, set it as `connectTarget`, start polling, and play through
+    `/v1/player/play?device_id` (or `/v1/player/queue` for Add to queue). If
+    Spotify has not listed the phone yet, `openSpotifyForPhone` opens
+    `spotify:<type>:<id>` via the `spotify` URL scheme and
+    `adoptPendingSpotifyTarget` adopts the phone's Connect device on the next
+    foreground (`handleAppBecameActive`).
+  - Remote commands: `handleIncomingCommand` on an idle iPhone auto-selects
+    Spotify on the phone for `play`/`activate`; if no target is listed, a
+    `play(uri)` opens Spotify via `openSpotifyAppAndWait` and acknowledges
+    only after iOS accepts the URL.
+  - PC (`commands.rs`): `sync_set_device` and `sync_set_enabled` capture the
+    current Soloist Spotify URI (playing or paused) before the switch and,
+    when the chosen device is not this PC, send a remote
+    `PlayerCommand::Play { uri }` to that device after
+    `apply_sync_settings`. WS sync_state replays do not resend.
+  - iPhone Devices copy, `README.md`, `docs/USAGE.md`,
+    `docs/ARCHITECTURE.md` and `docs/DESIGN.md` updated. No backend changes;
+    live backend stays 0.3.0.
+- Audit fixes (v0.4.1, tag `v0.4.1` on `d62a3b1`, latest):
+  `phoneSpotifyDevice` only considers unrestricted `smartphone` devices
+  (exact/partial name match with the Harmonia device name or
+  `UIDevice.current.name`, then the only smartphone; no tablets); shared
+  `activatePhoneSpotifyTarget` helper used by handoff, auto-select and pending
+  adoption; `adoptPendingSpotifyTarget` no longer calls
+  `claimPhonePlaybackDeviceIfNeeded`, so returning to Harmonia cannot change
+  the chosen device on its own; `openSpotifyAppAndWait` waits for the open
+  callback before `commandResult`; `executeConnectCommand` treats `:episode:`
+  URIs as tracks; idle Add to queue uses `addSpotifyToQueueOnPhone`; unsynced
+  copy and docs state that Spotify allows one active stream per account
+  (phone Spotify takes over from Soloist, while local and server songs still
+  play alongside the PC).
+- Version bumped to 0.4.0 then 0.4.1 (iOS build 13 then 14) across Cargo
+  workspace/lockfile, desktop package/lockfile, `tauri.conf.json`, UI
+  version/fixtures, iOS `project.yml` and the iOS version fallback.
+- Checks: `cargo check --locked -p harmonia-desktop` (no warnings) and
+  desktop `npm run build` passed after each bump; `cargo test --locked
+  -p harmonia-desktop` (11) passed on v0.4.0. Backend source is unchanged, so
+  backend tests were not rerun. Swift compiled on the macOS tag runs
+  `50414610605` (v0.4.0) and `50416013457` (v0.4.1); it was not run on a
+  device or simulator.
+- Release v0.4.0 (tag on `c489200`, superseded): runs Windows `50414610481`,
+  iOS `50414610605`, backend tag `50414610624`, main CI `50414606495` and
+  main backend `50414606438` all passed; notes were replaced and marked
+  superseded.
+- Release v0.4.1 (tag on `d62a3b1`, latest, iOS build 14): runs Windows
+  `50416013523`, iOS `50416013457`, backend tag `50416013561`, main CI
+  `50416009766` and main backend `50416009702` all passed. Six assets verified
+  (all HTTP 200): `Harmonia-0.4.1-unsigned.ipa` 2,750,992 bytes SHA-256
+  `42078f75…4107b6` (`Info.plist` 0.4.1 build 14, `unzip -t` clean),
+  installer `Harmonia_0.4.1_x64-setup.exe` 5,213,795 bytes SHA-256
+  `d99e137b…25d92`, `.sig` 436 bytes, `latest.json` 904 bytes (version 0.4.1,
+  URL and signature match the uploaded `.sig`), portable zip 7,831,239 bytes
+  and `Harmonia.exe` 21,630,976 bytes. `/releases/latest` resolves to
+  `v0.4.1`; release notes were rewritten and v0.4.0 marked superseded. Live
+  backend 0.3.0 (`/healthz` and `/v1/meta` report 0.3.0).
+- Audit: one `freebuff-auditor` pass over v0.4.0 found no compile or release
+  blocker; its must-fix items (phone-only target selection, unsynced
+  one-stream copy) and worthwhile fixes were applied in v0.4.1. Known limits:
+  one Spotify stream per account; PC → idle iPhone needs the iPhone online
+  with Harmonia able to reach the Spotify app; Spotify playback on the iPhone
+  uses the ambient visual because iOS cannot capture another app's audio.
+- Not tested live: tap-to-play Spotify on a physical iPhone (with and without
+  the Spotify app listed as a Connect device), PC "Play from → iPhone"
+  handing over a song, remote play to an idle iPhone, the Spotify deep-link
+  fallback, and the desktop auto-update to v0.4.1.
+
+## Release v0.3.2 — reliable media-key routing and iPhone library polish
 
 - v0.3.2 fixes found in an audit of v0.3.0/v0.3.1:
   - Windows media keys / media overlay (`media_session.rs`) now call

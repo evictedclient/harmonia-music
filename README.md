@@ -47,15 +47,18 @@ the system design.
 ## Downloads
 
 Latest release: <https://github.com/evictedclient/harmonia-music/releases/latest>
-(`v0.3.2`). `v0.3.2` fixes desktop media keys so they follow the chosen playback
-device, lowers iPhone memory use for baked visualizer frames, confirms server
-song deletion and improves playback error messages; it includes the `v0.3.1`
-fixes (iPhone handoff and unsynced controls, longer transfer timeouts, cached
-songs cleared on sign-out). `v0.3.0` adds the Sync / Unsync button on Windows
-and iPhone with a playback-device choice while synced (and independent
-playback while unsynced), a server song library where you upload your own audio
-that plays on the iPhone, and baked visualizer frames saved on the server so
-the iPhone draws visuals without the PC. `v0.2.7` adds the custom rounded Windows title bar, keeps the big
+(`v0.4.1`). `v0.4.1` makes Spotify songs play on the iPhone with no upload:
+tapping a Spotify song, album, playlist or artist on an idle iPhone starts it
+in the official Spotify app on the iPhone through Spotify Connect, choosing
+the iPhone as the playback device on the PC hands the current Soloist song
+over, and the iPhone takes control again when you return to Harmonia. `v0.4.0`
+introduced this and `v0.4.1` fixes audit findings (phone-only target selection,
+remote play acknowledgement, episodes, idle Add to queue, unsynced copy).
+Earlier, `v0.3.2` fixed desktop media keys, lowered baked visualizer memory,
+confirmed server song deletion and improved error messages; `v0.3.0` added
+the Sync / Unsync button on Windows and iPhone with a playback-device choice
+while synced, a server song library for your own audio, and baked visualizer
+frames saved on the server. `v0.2.7` adds the custom rounded Windows title bar, keeps the big
 Stage cover stable, adds LRCLIB lyrics on desktop and iPhone Now Playing,
 shows the cover in the Windows media session, and brings iPhone Now Playing /
 Lock Screen artwork, controls and the lyrics card to parity with Windows.
