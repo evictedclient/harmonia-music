@@ -1,79 +1,23 @@
 import SwiftUI
 
-// MARK: - Connect device row
-
-struct ConnectDeviceRow: View {
-    let device: ConnectDevice
-    let isControlled: Bool
-    let busy: Bool
-    let onHandoff: () -> Void
-
-    private var subtitle: String {
-        let type = (device.device_type ?? "Spotify device").replacingOccurrences(of: "Smartphone", with: "Phone")
-        if let volume = device.volume_percent {
-            return "\(type), volume \(volume)%"
-        }
-        return type
-    }
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: device.iconName)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(device.is_active ? .tidal : .shell)
-                .frame(width: 42, height: 42)
-                .background(Circle().fill(Color.shoal.opacity(0.7)))
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(device.name)
-                        .font(HF.semibold(15))
-                        .foregroundColor(.shell)
-                        .lineLimit(1)
-                    if device.is_active {
-                        BadgeChip(text: "Active", color: .tidal)
-                    }
-                }
-                Text(subtitle)
-                    .font(HF.body(12))
-                    .foregroundColor(.fog)
-                    .lineLimit(2)
-            }
-            Spacer(minLength: 8)
-            if isControlled {
-                Text("In use")
-                    .font(HF.caption(11))
-                    .foregroundColor(.tidal)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Capsule(style: .continuous).fill(Color.tidal.opacity(0.12)))
-                    .accessibilityLabel("\(device.name) is controlled by this iPhone")
-            } else {
-                Button {
-                    onHandoff()
-                } label: {
-                    Text(busy ? "Moving…" : "Use here")
-                        .font(HF.bold(12))
-                        .foregroundColor(.abyss)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 36)
-                        .background(Capsule(style: .continuous).fill(Color.lantern))
-                }
-                .buttonStyle(.plain)
-                .disabled(busy)
-                .opacity(busy ? 0.6 : 1.0)
-                .accessibilityLabel("Move playback to \(device.name)")
-            }
-        }
-        .padding(.vertical, 7)
-    }
-}
-
 // MARK: - Playback target sheet
 
 struct PlaybackTargetSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @State private var busyId: String? = nil
+
+    private var playbackDevices: [DeviceSummary] {
+        if model.devices.isEmpty {
+            if let device = model.session?.device { return [device] }
+            return []
+        }
+        return model.devices
+    }
+
+    private var phoneChosen: Bool {
+        guard model.syncEnabled, model.myDeviceId != nil else { return false }
+        return model.effectivePlaybackDeviceId == model.myDeviceId
+    }
 
     var body: some View {
         NavigationStack {
@@ -84,7 +28,7 @@ struct PlaybackTargetSheet: View {
                         Text("Playback target")
                             .font(HF.display(28))
                             .foregroundColor(.shell)
-                        Text("Pick where Spotify should play. Handoff keeps the current track and position through Spotify Connect. Spotify songs you tap in Harmonia start in the official Spotify app on this iPhone automatically, with no upload. Local files always play on this iPhone.")
+                        Text("Pick where music plays. Spotify songs play in the official Spotify app on this iPhone when This iPhone is chosen: Harmonia stops Soloist on your PC, so mobile Spotify does not connect back to the desktop. Harmonia library songs stream from your server. Local files always play on this iPhone.")
                             .font(HF.body(13))
                             .foregroundColor(.fog)
                             .lineSpacing(2.5)
@@ -92,7 +36,7 @@ struct PlaybackTargetSheet: View {
 
                         localFilesRow
                         Hairline()
-                        connectList
+                        spotifyAppSection
                     }
                     .padding(20)
                 }
@@ -115,9 +59,6 @@ struct PlaybackTargetSheet: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .presentationBackground(Color.abyss)
-        .task {
-            await model.refreshConnectDevices(showErrors: false)
-        }
     }
 
     private var localFilesRow: some View {
@@ -155,39 +96,80 @@ struct PlaybackTargetSheet: View {
         }
     }
 
-    private var connectList: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: "Spotify Connect", actionTitle: "Refresh") {
-                Task { await model.refreshConnectDevices(showErrors: true) }
+    private var spotifyAppSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "Spotify app")
+            Text(phoneChosen
+                 ? "Spotify plays in the official Spotify app on this iPhone. Soloist on your PC is stopped."
+                 : "Spotify plays on the device chosen under Play from. Choose This iPhone to stop Soloist on your PC and play Spotify on this iPhone.")
+                .font(HF.body(13))
+                .foregroundColor(.fog)
+                .lineSpacing(2.3)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                if model.syncEnabled, let myId = model.myDeviceId, !phoneChosen {
+                    Button("Use this iPhone") {
+                        model.choosePlaybackDevice(myId)
+                        dismiss()
+                    }
+                    .font(HF.bold(12))
+                    .foregroundColor(.abyss)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 36)
+                    .background(Capsule(style: .continuous).fill(Color.lantern))
+                    .buttonStyle(.plain)
+                }
+                Button("Open Spotify") {
+                    model.startSpotifyOnPhone()
+                    dismiss()
+                }
+                .font(HF.bold(12))
+                .foregroundColor(.shell)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 36)
+                .background(Capsule(style: .continuous).fill(Color.shoal.opacity(0.8)))
+                .buttonStyle(.plain)
             }
-            if model.connectDevices.isEmpty {
-                Text("No Spotify devices yet. Open the official Spotify app on this iPhone (or another device) and keep it on the same Spotify account, then refresh.")
-                    .font(HF.body(13))
-                    .foregroundColor(.fog)
-                    .lineSpacing(2.5)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 8)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(model.connectDevices.enumerated()), id: \.element.id) { index, device in
-                        ConnectDeviceRow(
-                            device: device,
-                            isControlled: model.connectTarget?.id == device.id,
-                            busy: busyId == device.id,
-                            onHandoff: {
-                                Task {
-                                    busyId = device.id
-                                    await model.handoff(to: device)
-                                    busyId = nil
-                                    if model.connectTarget?.id == device.id {
-                                        dismiss()
-                                    }
+            if model.syncEnabled, !playbackDevices.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Play from")
+                        .font(HF.caption(11))
+                        .foregroundColor(.fog)
+                    ForEach(playbackDevices) { device in
+                        let selected = model.effectivePlaybackDeviceId == device.id
+                        Button {
+                            model.choosePlaybackDevice(device.id)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: device.platform == "ios" ? "iphone" : "desktopcomputer")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(selected ? .tidal : .shell)
+                                    .frame(width: 24)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(device.id == model.myDeviceId ? "This iPhone" : device.name)
+                                        .font(HF.semibold(13))
+                                        .foregroundColor(.shell)
+                                        .lineLimit(1)
+                                    Text(device.online ? "Online" : "Offline")
+                                        .font(HF.caption(11))
+                                        .foregroundColor(.fog)
                                 }
+                                Spacer(minLength: 6)
+                                Text(selected ? "Playing from" : "Play from here")
+                                    .font(HF.caption(11))
+                                    .foregroundColor(selected ? .tidal : .fog)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule(style: .continuous).fill(selected ? Color.tidal.opacity(0.14) : Color.shoal.opacity(0.5)))
                             }
-                        )
-                        if index < model.connectDevices.count - 1 {
-                            Hairline()
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .disabled(model.syncBusy)
+                        .accessibilityLabel("Play from \(device.id == model.myDeviceId ? "this iPhone" : device.name)")
+                        .accessibilityAddTraits(selected ? AccessibilityTraits.isSelected : AccessibilityTraits())
                     }
                 }
             }
@@ -200,7 +182,6 @@ struct PlaybackTargetSheet: View {
 struct DevicesView: View {
     @EnvironmentObject private var model: AppModel
     @State private var path = NavigationPath()
-    @State private var busyConnectId: String? = nil
     @State private var busyUnlinkId: String? = nil
     @State private var confirmDevice: DeviceSummary? = nil
 
@@ -220,7 +201,6 @@ struct DevicesView: View {
                     header
                     syncCard
                     thisPhoneSection
-                    connectSection
                     linkedSection
                     footerNote
                 }
@@ -447,60 +427,43 @@ struct DevicesView: View {
             .buttonStyle(PressableRowStyle())
             .accessibilityLabel("Open Harmonia library")
 
+            Button {
+                model.startSpotifyOnPhone()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.shell)
+                        .frame(width: 42, height: 42)
+                        .background(Circle().fill(Color.shoal.opacity(0.7)))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Spotify app")
+                            .font(HF.semibold(15))
+                            .foregroundColor(.shell)
+                        Text("Open the official Spotify app on this iPhone. Playback stays on the phone.")
+                            .font(HF.body(12))
+                            .foregroundColor(.fog)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.fog)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableRowStyle())
+            .accessibilityLabel("Open the Spotify app")
+
             HStack(spacing: 8) {
                 Image(systemName: "info.circle")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.fog)
-                Text("Spotify songs you tap on this iPhone start in the official Spotify app on this iPhone automatically (Spotify Premium needed; one Spotify stream at a time); Harmonia controls it through Spotify Connect and shows an ambient visual because iOS does not allow capturing Spotify audio. Harmonia library songs stream from your server and use visuals baked there; when your PC plays, its live visuals are mirrored here.")
+                Text("Spotify songs you tap on this iPhone open in the official Spotify app (Spotify Premium needed; one Spotify stream at a time). When This iPhone is chosen under Play from, Harmonia stops Soloist on your PC so Spotify plays here instead of connecting to the desktop. Harmonia library songs stream from your server and use visuals baked there; when your PC plays, its live visuals are mirrored here.")
                     .font(HF.body(12))
                     .foregroundColor(.fog)
                     .lineSpacing(2.2)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var connectSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(
-                title: "Spotify Connect",
-                subtitle: "Move playback to Spotify on this iPhone, your desktop, or a speaker.",
-                actionTitle: "Refresh"
-            ) {
-                Task { await model.refreshConnectDevices(showErrors: true) }
-            }
-            if model.connectDevices.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("No Spotify devices yet.")
-                        .font(HF.semibold(14))
-                        .foregroundColor(.shell)
-                    Text("Tap a Spotify song in Harmonia and it starts in the official Spotify app on this iPhone. You can also open the Spotify app or another Spotify device, then tap Refresh. Your desktop Soloist device also appears here while it is running.")
-                        .font(HF.body(13))
-                        .foregroundColor(.fog)
-                        .lineSpacing(2.3)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 6)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(model.connectDevices.enumerated()), id: \.element.id) { index, device in
-                        ConnectDeviceRow(
-                            device: device,
-                            isControlled: model.connectTarget?.id == device.id,
-                            busy: busyConnectId == device.id,
-                            onHandoff: {
-                                Task {
-                                    busyConnectId = device.id
-                                    await model.handoff(to: device)
-                                    busyConnectId = nil
-                                }
-                            }
-                        )
-                        if index < model.connectDevices.count - 1 {
-                            Hairline()
-                        }
-                    }
-                }
             }
         }
     }
@@ -597,7 +560,7 @@ struct DevicesView: View {
     private var footerNote: some View {
         VStack(alignment: .leading, spacing: 8) {
             Hairline()
-            Text("Scan the QR code on the desktop app to sign in another iPhone. Each device keeps its own sign-in: sign out on a device to remove it, and your other devices stay signed in. Linked devices can control playback when they own the session, and can hand playback to each other through Spotify Connect.")
+            Text("Scan the QR code on the desktop app to sign in another iPhone. Each device keeps its own sign-in: sign out on a device to remove it, and your other devices stay signed in. Linked devices control the shared session from Harmonia; Spotify on this iPhone plays in the official Spotify app, with no Spotify Connect.")
                 .font(HF.body(12))
                 .foregroundColor(.fog)
                 .lineSpacing(2.4)
@@ -607,6 +570,5 @@ struct DevicesView: View {
 
     private func refreshAll() async {
         await model.refreshMe()
-        await model.refreshConnectDevices(showErrors: false)
     }
 }

@@ -139,17 +139,18 @@ connection.
 
 - Home, Search and Library load through your backend. If Spotify is not
   linked yet, sign in with Spotify from the sign-in screen or desktop first.
-- On the Now Playing screen, choose the output:
-  - **Desktop Harmonia** — the phone remote-controls Soloist over WebSocket.
-  - **Spotify on this iPhone** — the app hands playback to the official
-    Spotify app on the phone through Spotify Connect, then controls it
-    through the backend. This is independent of the desktop and needs
-    Spotify Premium and the Spotify app installed/signed in.
-  - **Local files** — import audio you own with the Files picker. This plays
-    inside Harmonia with live FFT visuals and works offline.
+- On the Now Playing screen, choose **Play from**:
+  - **Your PC** — the phone remote-controls Soloist over WebSocket.
+  - **This iPhone** — Spotify songs open in the official Spotify app on the
+    phone. Harmonia stops Soloist on the PC so mobile Spotify does not connect
+    back to the desktop. This needs Spotify Premium and the Spotify app
+    installed and signed in. Harmonia does not use Spotify Connect for this.
+  - **Harmonia library** — server songs play with visuals baked on upload.
+  - **Local files** — audio you own plays inside Harmonia with live FFT
+    visuals and works offline.
 - iOS does not allow one app to capture another app's audio. Live FFT
-  visuals therefore run for local files; Spotify playback shows an ambient
-  visual and labels it clearly.
+  visuals therefore run for local files; Spotify playback in its own app
+  stays ambient.
 
 ## 8. Verification and troubleshooting
 
@@ -160,7 +161,7 @@ connection.
 | Installation fails: App ID limit | Free accounts allow 3 active sideloaded apps and 10 App IDs per week. Remove an app or wait. |
 | QR code rejected | It expires after 2 minutes and works once. Generate a new QR. Use Copy link → Paste link if the camera is blocked. |
 | Paired but no library | The backend account needs an active Spotify link. Sign in with Spotify on the desktop or via the phone fallback. |
-| "Spotify on this iPhone" missing | Install and open the official Spotify app, sign in, play once, then refresh devices. Premium is required for Connect control. |
+| Spotify plays on the PC instead of the iPhone | Open Harmonia on the PC: Soloist must stop when This iPhone is chosen (sync on). In the iPhone app, tap **Open Spotify** or a Spotify song, which selects This iPhone first. Install and sign in to the official Spotify app; Spotify Premium is required. |
 | Backend unreachable | The phone needs HTTPS access to your backend. Check `https://<domain>/healthz` in Safari; local HTTP is only allowed for localhost. |
 | Layout or font looks wrong | The app bundles Syne and Manrope. If you changed fonts, make sure they are listed in `Info.plist` UIAppFonts and copied as resources. |
 

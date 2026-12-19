@@ -221,11 +221,13 @@ so release tags must not be marked prerelease once auto-update is in use.
    stage shows live visuals captured from the default Windows output.
 5. **Pair your iPhone.** Open Devices → Link your phone. The QR code is valid
    for 2 minutes and works once. Scan it in Harmonia on iOS ([SIDELOADING.md](SIDELOADING.md)).
-6. **Remote and handoff.** Once linked, the phone shows "Studio PC" (your
-   device name) and can control play, pause, seek, volume, shuffle, repeat,
-   queue insertion and track selection. Use Spotify Connect in Devices on
-   either device to move playback between the PC and the phone's official
-   Spotify app.
+6. **Remote and phone playback.** Once linked, the phone shows "Studio PC"
+   (your device name) and can control play, pause, seek, volume, shuffle,
+   repeat, queue insertion and track selection over Harmonia's WebSocket.
+   To play Spotify on the iPhone, choose **Play from → This iPhone** (or tap
+   a Spotify song on the phone): Harmonia stops Soloist on the PC and opens
+   the official Spotify app on the phone. No Spotify Connect is used on the
+   iPhone. Choosing the PC again restarts Soloist.
 
 ## 7. Where files live
 

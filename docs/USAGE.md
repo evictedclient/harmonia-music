@@ -41,31 +41,36 @@ window back instead of starting a second copy.
 - **Choose the playback device**: while synced, a device picker in the top
   bar and a **Sync** section in the Devices modal list your signed-in devices
   (this PC and your iPhone). Pick **Play from here** on the device that should
-  play. The chosen device plays; the other device shows the shared track and
-  its controls send commands to it. Switching to the iPhone (from the PC or
-  with **Play from → This iPhone** on the phone) pauses Soloist and, if it
-  was playing a Spotify song, starts that same song in the official Spotify
-  app on the iPhone. Switching back to this PC pauses the iPhone's own
-  playback and returns to your Soloist state.
+  play. When this PC is chosen, the iPhone shows the shared track and its
+  controls send commands to it. Switching to the iPhone (from the PC or with
+  **Play from → This iPhone** on the phone) pauses and stops Soloist on the
+  PC, so the computer disappears from Spotify's device list and mobile
+  Spotify plays on the phone. If Soloist was playing or paused on a Spotify
+  song, Harmonia sends its track URI to the iPhone over its own WebSocket
+  (not Spotify Connect) and the Harmonia app opens it in the official
+  Spotify app when the app is active; if the app is in the background, open
+  Spotify on the phone and tap the song. Switching back to this PC restarts
+  Soloist and returns to local playback.
 - **Unsynced**: when you click **Unsync**, each device plays its own music.
   This PC keeps playing through Soloist while the iPhone can play its own
-  local files or server songs at the same time. The iPhone can also play
-  Spotify songs in the official Spotify app; Spotify allows only one active
-  stream per account, so starting Spotify on the phone takes over from
-  Soloist. Remote commands and the live visualiser relay are off while
-  unsynced.
+  local files or server songs at the same time. When you start Spotify on
+  the iPhone while unsynced, the iPhone asks the PC to stop Soloist so mobile
+  Spotify does not connect back to the desktop; pressing Play on the PC
+  restarts Soloist and takes playback back. Spotify allows only one active
+  stream per account. Remote commands and the live visualiser relay are off
+  while unsynced.
 - **Spotify songs on the iPhone**: tap any Spotify song, album, playlist or
-  artist on the iPhone when nothing is playing there. Harmonia starts it in
-  the official Spotify app on the iPhone through Spotify Connect (Spotify
-  Premium needed), with no upload and no PC. If Spotify has not listed the
-  iPhone yet, Harmonia opens the official Spotify app with the song and takes
-  control when you return. From the PC, choosing **Play from → iPhone**
-  starts the current Soloist song in the iPhone's Spotify app when the
-  iPhone is online; if the Spotify app is not listed yet, Harmonia opens it
-  on the iPhone. While synced with the PC as the chosen playback device,
-  tapping a Spotify song on the iPhone plays it on the PC; choose **Play from
-  → This iPhone** (or unsync) to play on the phone. Tapping a local file or
-  a Harmonia library song switches playback to the iPhone first.
+  artist on the iPhone. Harmonia selects **This iPhone** as the playback
+  device, stops Soloist on the PC, and opens the item in the official Spotify
+  app on the iPhone with a `spotify:` link. This uses no Spotify Connect and
+  no upload. Spotify Premium is needed. While synced with the PC as the
+  chosen playback device, tapping a Spotify song on the iPhone sends it to
+  the PC over the Harmonia WebSocket (the PC plays it in Soloist); choose
+  **Play from → This iPhone** (or unsync) to play on the phone. For Spotify
+  on the iPhone, controls such as pause, seek and queue are in the Spotify
+  app or on the Lock Screen; Harmonia cannot see or control the other app's
+  playback. Tapping a local file or a Harmonia library song switches
+  playback to the iPhone first.
 - **Harmonia library (server songs)**: on the iPhone open **Library →
   Harmonia library** (or **Devices → Harmonia library**). Tap **Upload songs**
   and pick MP3, M4A, WAV or FLAC files from Files. Each upload is saved on your
@@ -81,9 +86,9 @@ window back instead of starting a second copy.
   or unsynced. Local files still use live on-device FFT visuals; when the PC
   plays the shared session, its live visuals still mirror to the iPhone.
 - On the iPhone, if the PC is currently the chosen playback device, tapping
-  a Spotify song plays it on the PC. Tapping a local file or a server song
+  a Spotify song sends it to the PC. Tapping a local file or a server song
   switches the playback device to this iPhone first. If you are unsynced,
-  tapping a song just plays it on this iPhone.
+  tapping a song plays it on this iPhone.
 
 ### Finding music
 
@@ -111,13 +116,15 @@ window back instead of starting a second copy.
   Harmonia (or on the chosen playback device while synced).
 - On iPhone, the Lock Screen, Control Center, Dynamic Island and other apps
   that read iOS Now Playing show the current title, artist, album and cover
-  art for local files, Spotify on the iPhone and PC-owned playback. Their
+  art for local files, Harmonia library songs and PC-owned playback. Their
   play, pause, previous, next and seek controls act on Harmonia's current
-  playback target.
+  playback target. When Spotify plays in its own app on the iPhone, the
+  Spotify app owns the Lock Screen controls.
 - If your PC's Soloist is not set up, the app tells you and points to
   Settings → Soloist. It does not fake playback. With Soloist stopped, you
-  can still use **Devices → Spotify Connect** to move playback to another
-  device.
+  can still play Spotify in the official app on this iPhone, or use
+  **Devices → Spotify Connect** on the desktop to move playback to another
+  Connect device.
 - The device chip in the dock names the current playback owner. If another
   device (for example your iPhone) owns playback, controls are sent to it
   over the sync WebSocket and the dock updates when the new state arrives.
@@ -125,10 +132,10 @@ window back instead of starting a second copy.
   played before. "Add to queue" inserts a track as the next item (Soloist's
   `add_to_queue`). Removing or jumping to an arbitrary queue entry is not
   supported by Soloist.
-- **Device picker / Devices** lists Spotify Connect devices (your Soloist
-  device, phone running the official Spotify app, speakers). **Move playback
-  here** asks Spotify to transfer the session; the position is kept by
-  Spotify Connect.
+- **Device picker / Devices (desktop)** lists Spotify Connect devices (your
+  Soloist device, a phone running the official Spotify app, speakers).
+  **Move playback here** asks Spotify to transfer the session; the position
+  is kept by Spotify Connect. The iPhone app does not use Spotify Connect.
 
 ### Keyboard shortcuts
 
@@ -264,46 +271,54 @@ Signing out pauses playback, revokes that device's tokens immediately, closes
 its WebSocket, and makes it sign out. The device needs a new QR code to sign
 in again.
 
-## Independent playback on the phone
+## Spotify, local files and server songs on the phone
 
-There are two ways to listen without the PC:
-
-1. **Spotify on this iPhone.** Tap any Spotify song, album, playlist or
-   artist in Harmonia on the iPhone (or pick the official Spotify app under
-   Devices). Harmonia selects the official Spotify app on this iPhone as the
-   Connect device, starts playback there through Spotify Web API calls
-   (`PUT /me/player/play`), and then controls it through your backend. If
-   Spotify has not listed the iPhone yet, Harmonia opens the official Spotify
-   app with the item and adopts it when you come back. This plays full tracks,
-   needs Spotify Premium, works wherever the phone has internet, and needs no
-   upload.
-2. **Local files.** Import audio files you own (Files picker). Harmonia plays
+1. **Spotify on this iPhone.** Choose **This iPhone** under **Play from**,
+   or just tap a Spotify song in Harmonia on the iPhone. Harmonia stops
+   Soloist on the PC (if it is running) and opens the official Spotify app
+   with `spotify:<type>:<id>`. Spotify plays full tracks on the iPhone itself;
+   this needs Spotify Premium, works wherever the phone has internet, and
+   needs no upload. Harmonia does not use Spotify Connect and cannot control
+   the Spotify app's playback, queue or volume; use the Spotify app or the
+   Lock Screen for those. Returning to Harmonia shows an empty state with
+   **Open Spotify**. If the PC was playing or paused on a Spotify song when
+   you switched, the PC sends its track URI to the iPhone over the Harmonia
+   WebSocket and the app opens that song in Spotify.
+2. **Harmonia library.** Server songs stream from your Harmonia server and
+   play with visuals baked on upload; they work without the PC.
+3. **Local files.** Import audio files you own (Files picker). Harmonia plays
    them with `AVAudioEngine`, supports queue, shuffle, repeat, seeking,
    background audio and lock-screen controls, and shows real FFT visuals
    computed by the shared Rust DSP. Local files work without the desktop and
    without Spotify.
 
 iOS does not permit apps to capture the audio of another app. Visuals for
-Spotify playback owned by the phone are therefore an ambient timing-driven
-mode, labelled "Ambient visual" in the app. When the PC owns playback, the
-phone mirrors the PC's live visuals instead (see above). The phone cannot
-stream full Spotify tracks inside Harmonia itself; Spotify shut down third-party
-mobile streaming SDKs in 2022. Harmonia uses the official app + Connect instead
-of pretending otherwise.
+Spotify playback in the Spotify app are therefore not shown; when the PC owns
+playback, the phone mirrors the PC's live visuals instead (see above). The
+phone cannot stream full Spotify tracks inside Harmonia itself: Spotify has
+no official third-party iOS streaming SDK (the old mobile SDK shut down in
+2022, and the Web Playback SDK is a Connect device that needs Premium), and
+unofficial clients are unreliable and against Spotify's terms. Harmonia uses
+the official app without Spotify Connect instead of pretending otherwise.
 
-### Handoff
+### Choosing the phone vs the PC
 
-Spotify Connect performs the handoff:
-
-- PC → phone: choose the iPhone under **Play from** on the PC (or pick the
-  iPhone's Spotify app in Devices and press **Move playback here**). If
-  Soloist is on a Spotify song, the PC pauses Soloist and asks the iPhone to
-  start that same song in the official Spotify app.
-- Phone → PC: choose **Harmonia on <PC>** (your Soloist device) in the
-  phone's output list and hand off. Harmonia makes that PC the chosen
-  playback device, transfers Spotify playback to Soloist, and the PC
-  publishes its new Soloist state; the phone stops treating the PC's Soloist
-  device as its own Connect target.
+- Spotify on the PC is played by Soloist, which appears as a Spotify Connect
+  device. Mobile Spotify remembers the last active device, so when Soloist is
+  running, pressing Play in the phone's Spotify app can control the PC
+  instead of playing on the phone.
+- To make the iPhone play Spotify: turn sync on and choose **This iPhone**
+  under **Play from** (in Now Playing, Devices, or the Playback target
+  sheet). Harmonia stops Soloist on the PC and removes it from Spotify's
+  device list; mobile Spotify then plays on the phone. While synced with
+  **This iPhone** chosen, Harmonia keeps Soloist stopped.
+- Choosing the PC again, or starting playback on the PC while unsynced,
+  restarts Soloist, so mobile Spotify can connect to the PC again.
+- Harmonia only stops Soloist that it started itself. If you run Soloist
+  separately, quit it on the PC when you want Spotify to play on the phone.
+- Without sync, mobile Spotify can still pick the PC as its active device
+  when Soloist is running; use sync with **This iPhone** chosen, or stop
+  Soloist on the PC, when you want playback to stay on the phone.
 
 ## History and settings
 

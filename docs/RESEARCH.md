@@ -134,19 +134,35 @@ Findings:
   `/seek`, `/volume`, `/shuffle`, `/repeat`, `POST /me/player/queue`) can
   transfer playback to an official Spotify app device and control it. This
   needs Premium and a registered device from `GET /me/player/devices`.
-- **Conclusion:** "independent mobile playback" in Harmonia means:
-  1. **Spotify on the phone:** the backend transfers playback to the iPhone's
-     official Spotify app (`Connect`), then controls it with Web API calls.
-     The phone plays without the desktop. No third-party streaming is abused.
+- **Conclusion (updated 2026-12-19):** "independent mobile playback" in
+  Harmonia means:
+  1. **Spotify on the phone without Spotify Connect:** mobile Spotify
+     remembers its last active device, so while Soloist runs on the PC,
+     pressing Play on the phone can control the PC instead. The iPhone app
+     therefore opens the official Spotify app with `spotify:` links (no
+     Connect device list, polling, or `/v1/player/*` calls) and selects This
+     iPhone as the shared playback device. The desktop stops Harmonia's
+     Soloist process whenever another device is chosen, so the PC leaves
+     Spotify's device list and Spotify plays on the phone; choosing the PC
+     again restarts Soloist. Spotify Premium and the official Spotify app are
+     required.
   2. **Local audio:** the iOS app also has a real local-file player
      (`AVAudioEngine`) for audio the user owns. It works offline, supports
      queue/shuffle/repeat, lock-screen controls and a real FFT visualiser
-     computed in shared Rust.
+     computed in shared Rust. Server songs use the same baked-visual approach.
+- **Why not stream Spotify inside the app:** there is no official iOS SDK for
+  full-track streaming (the old mobile SDK stopped in 2022; App Remote only
+  controls the official app; the Web Playback SDK is itself a Spotify Connect
+  device needing Premium and EME, and is not documented for WKWebView).
+  `librespot` is unofficial (against Spotify's terms), unsupported on iOS
+  upstream, and recent Spotify changes make newer accounts fail with audio
+  key errors; it is not a dependable base for Harmonia.
 - **iOS visualiser limitation:** iOS cannot capture another app's audio.
-  Visuals for Spotify playback use the real playback position to drive a
-  restrained ambient mode; they are not driven by Spotify PCM. Real
-  audio-reactive visuals run for local files on iOS and for Soloist's audio on
-  Windows (WASAPI process loopback). This is stated in the UI and docs.
+  Harmonia shows no visuals for Spotify playing in the Spotify app; when the
+  PC owns playback the phone mirrors the PC's relayed frames. Real
+  audio-reactive visuals run for local files, baked frames for server songs,
+  and Soloist's audio on Windows (WASAPI process loopback). This is stated in
+  the UI and docs.
 
 ## 5. Sideloading without a Mac or paid account
 

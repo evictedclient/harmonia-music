@@ -390,6 +390,47 @@ pub async fn dispatch_player_command(
         });
     }
 
+    // Unsynced PC playback after the phone made Soloist step aside: restart
+    // Soloist (Harmonia only) and make this PC the chosen device again.
+    let suspended = state
+        .soloist_suspended
+        .swap(false, std::sync::atomic::Ordering::Relaxed);
+    if suspended {
+        let needs_start = {
+            let soloist = state.soloist.lock().await;
+            !matches!(
+                soloist.status.state,
+                crate::state::SoloistState::Running | crate::state::SoloistState::Starting
+            )
+        };
+        if needs_start {
+            if let Err(err) = soloist::start(state, &state.app_handle).await {
+                tracing::warn!(error = %err, "could not restart Soloist for local playback");
+            }
+            if let Some(local_id) = local_id.clone() {
+                if state.sync_settings().playback_device_id.as_deref() != Some(local_id.as_str()) {
+                    match backend::api_json::<harmonia_protocol::SyncSettings>(
+                        state,
+                        &state.app_handle,
+                        Method::PUT,
+                        "/v1/sync/device",
+                        &[],
+                        Some(json!({ "device_id": local_id })),
+                    )
+                    .await
+                    {
+                        Ok(settings) => {
+                            backend::apply_sync_settings(&state.app_handle, state, settings).await
+                        }
+                        Err(err) => {
+                            tracing::warn!(error = %err, "could not reclaim local playback device")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     state.execute_local_command(&command).await?;
     Ok(CommandOutcome {
         command_id: None,

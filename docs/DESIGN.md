@@ -266,7 +266,7 @@ The SwiftUI app mirrors the same tokens and type (Syne + Manrope bundled).
   opens Now Playing sheet).
 - Now Playing: full-height abyss, large artwork (rounded 10 px) with soft
   coloured glow, Syne title, artist, interactive seek slider, transport with
-  lantern play circle, volume (for remote Connect targets), queue button,
+  lantern play circle, volume (when the playback snapshot has volume), queue button,
   visualiser panel with mode/palette controls and an explicit source badge:
   "Live from <PC name>" when PC-owned playback frames are relayed, "Live FFT ·
   local file" for local files, "Waiting for PC visuals" while the PC is
@@ -284,21 +284,24 @@ The SwiftUI app mirrors the same tokens and type (Syne + Manrope bundled).
   nothing-playing states match the copy deck below. Motion is instant when
   Reduce Motion is on.
 - System Now Playing (Lock Screen, Control Center, Dynamic Island) shows
-  title, artist, album, cover art and progress for local files, Spotify on the
-  iPhone and PC-owned playback; its transport and seek commands use the same
-  paths as the in-app controls.
+  title, artist, album, cover art and progress for local files, server songs
+  and PC-owned playback; its transport and seek commands use the same paths as
+  the in-app controls. When Spotify plays in its own app on the iPhone, that
+  app owns the Lock Screen controls.
 - Pairing sheet: camera view with a 240 px rounded viewfinder, lantern corner
   brackets, torch toggle, "Paste link" fallback, plain instructions.
-- Device picker: "This iPhone (local files)", "Spotify on this iPhone"
-  (official app Connect device), desktops/Soloist, speakers. Handoff buttons
-  use `POST /v1/playback/handoff`.
+- Playback target sheet: local-files row, an official **Spotify app** section
+  (Use this iPhone / Open Spotify) and the same **Play from** device picker as
+  the sync bar. No Spotify Connect device list, polling or handoff buttons.
 - Now Playing starts with a compact sync bar: a lantern **Synced** pill (tap
   to unsync; shoal **Unsynced** pill otherwise), a short mode hint, and while
   synced a "Play from" row of device chips (This iPhone / PC name, selected
   chip in lantern). The Devices tab repeats the toggle and device list in its
-  sync card. A Spotify song, album, playlist or artist tapped on an idle
-  iPhone starts in the official Spotify app on the iPhone automatically
-  through Spotify Connect (no upload required).
+  sync card. A Spotify song, album, playlist or artist tapped on the iPhone
+  selects This iPhone, stops Soloist on the PC and opens in the official
+  Spotify app on the phone (no Spotify Connect, no upload required). When This
+  iPhone is chosen and nothing is playing in Harmonia, Now Playing shows a
+  short "Spotify plays on this iPhone" state with an **Open Spotify** button.
 - Library and Devices link to **Harmonia library** (server songs): a gradient
   header card with a "Baked visuals from your server" badge, Upload songs /
   Play all buttons, rows with title, artist, album · format, duration and a

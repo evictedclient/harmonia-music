@@ -189,7 +189,7 @@ struct SignInView: View {
     private var footnote: some View {
         VStack(alignment: .leading, spacing: 8) {
             Hairline()
-            Text("You need a personal Spotify developer app with the backend's callback URL registered. Spotify Premium is required for playback and Connect control. The server address is saved on this iPhone after the first sign-in.")
+            Text("You need a personal Spotify developer app with the backend's callback URL registered. Spotify Premium is required for Spotify playback. The server address is saved on this iPhone after the first sign-in.")
                 .font(HF.body(12))
                 .foregroundColor(.fog)
                 .lineSpacing(2.5)

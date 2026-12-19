@@ -118,13 +118,23 @@ struct NowPlayingView: View {
                     syncBar
                         .padding(.horizontal, ThemeMetrics.screenPadding)
                     Spacer()
-                    EmptyStateView(
-                        title: "Nothing is playing yet.",
-                        message: "Choose something from your library, play a local file, or hand playback over from your desktop.",
-                        actionTitle: "Choose playback target",
-                        action: { showTargets = true }
-                    )
-                    .padding(.horizontal, ThemeMetrics.screenPadding)
+                    if phoneOwnsSpotify {
+                        EmptyStateView(
+                            title: "Spotify plays on this iPhone.",
+                            message: "Harmonia opens the official Spotify app for Spotify songs and stops Soloist on your PC. Local files and Harmonia library songs also play here.",
+                            actionTitle: "Open Spotify",
+                            action: { model.startSpotifyOnPhone() }
+                        )
+                        .padding(.horizontal, ThemeMetrics.screenPadding)
+                    } else {
+                        EmptyStateView(
+                            title: "Nothing is playing yet.",
+                            message: "Choose something from your library, play a local file, or play from your PC.",
+                            actionTitle: "Choose playback target",
+                            action: { showTargets = true }
+                        )
+                        .padding(.horizontal, ThemeMetrics.screenPadding)
+                    }
                     Spacer()
                 }
             }
@@ -160,6 +170,11 @@ struct NowPlayingView: View {
 
     private var lyricsTrackKey: String {
         model.playback?.track?.lyricsCacheKey ?? ""
+    }
+
+    private var phoneOwnsSpotify: Bool {
+        guard model.syncEnabled, let myId = model.myDeviceId else { return false }
+        return model.playbackDeviceId == nil || model.playbackDeviceId == myId
     }
 
     private var topBar: some View {
@@ -466,7 +481,7 @@ struct NowPlayingView: View {
     }
 
     private var shouldShowVolume: Bool {
-        model.localPlayer.isActive || model.playback?.volume != nil || model.connectTarget != nil
+        model.localPlayer.isActive || model.playback?.volume != nil
     }
 
     private var volumeSection: some View {

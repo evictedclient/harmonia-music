@@ -196,15 +196,11 @@ struct SettingsView: View {
             )
             infoRow(title: "Playback owner", value: model.ownerLabel)
             infoRow(title: "Server connection", value: model.wsConnected ? "Online" : "Offline")
-            infoRow(
-                title: "Spotify Connect target",
-                value: model.connectTarget?.name ?? "Not selected"
-            )
+            infoRow(title: "Spotify on this iPhone", value: "Official Spotify app")
             infoRow(title: "Local files", value: "\(model.localPlayer.tracks.count) on this iPhone")
             infoRow(title: "Server songs", value: "\(model.serverTracks.count) in Harmonia library")
             Button {
                 Task {
-                    await model.refreshConnectDevices(showErrors: true)
                     await model.refreshMe()
                     model.showToast("Devices refreshed.", level: .success)
                 }

@@ -1792,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "harmonia-audio"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "rustfft",
  "serde",
@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "harmonia-backend"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -1835,7 +1835,7 @@ dependencies = [
 
 [[package]]
 name = "harmonia-core"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "harmonia-protocol",
  "serde",
@@ -1845,7 +1845,7 @@ dependencies = [
 
 [[package]]
 name = "harmonia-desktop"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "futures-util",
  "harmonia-audio",
@@ -1872,7 +1872,7 @@ dependencies = [
 
 [[package]]
 name = "harmonia-ffi"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "harmonia-audio",
  "harmonia-core",
@@ -1882,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "harmonia-protocol"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -1892,7 +1892,7 @@ dependencies = [
 
 [[package]]
 name = "harmonia-spotify"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "axum",
  "base64 0.22.1",

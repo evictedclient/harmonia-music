@@ -4,8 +4,9 @@
 
 - Fast native listening on Windows with Spotify Soloist as the playback engine.
 - A phone companion that logs in by scanning a QR code, controls the desktop in
-  real time, plays independently (Spotify app via Connect or local files), and
-  hands playback between devices without losing the position.
+  real time, plays independently (the official Spotify app without Spotify
+  Connect, local files, or server songs), and can hand a Spotify track to the
+  phone without losing the song.
 - Real-time audio-reactive visuals with a small CPU and memory cost.
 - One lightweight backend that runs on a free Oracle Cloud VM.
 - Everything buildable from Windows: macOS GitHub runners produce the unsigned
@@ -27,18 +28,18 @@
                 │  ┌────────────────────┐  │      │  QR scan → device token│
                 │  │ Web UI (TS/CSS)    │  │      │  Sync WS client        │
                 │  │ Canvas visualiser  │  │      │  Local AVAudioEngine   │
-                │  └───────┬────────────┘  │      │  Connect control via   │
-                │  Rust host: Soloist WS,  │      │  backend /me/player/*  │
+                │  └───────┬────────────┘  │      │  No Spotify Connect    │
+                │  Rust host: Soloist WS,  │      │  Sync WS + REST        │
                 │  backend WS, Spotify API,│      └──────────┬─────────────┘
                 │  WASAPI process loopback, FFT │                 │
                 │  ┌────────────────────┐  │                 │
                 │  │ Spotify Soloist.exe│  │                 │
                 │  │  (user supplied)   │  │                 │
                 │  └─────────┬──────────┘  │                 │
-                └────────────┼─────────────┘                 │
-                             │ WASAPI process loopback         │ optional:
-                             ▼                                 ▼ official app
-                        Speakers                     Spotify Connect device
+                └────────────┼─────────────┘                 │ optional:
+                             │ WASAPI process loopback         ▼ deep link spotify:
+                             ▼                          official Spotify app
+                        Speakers                       (plays on the iPhone)
 ```
 
 ### Components
@@ -123,7 +124,7 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
 - `SystemNowPlaying` in `apps/ios/Harmonia/Audio` is the only owner of
   `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter`. `AppModel` pushes title,
   artist, album, duration, elapsed time, playback rate and artwork whenever
-  local, Connect-target or PC-owned playback changes. Local files use embedded
+  local, library or PC-owned playback changes. Local files use embedded
   artwork; remote tracks download the HTTPS track `cover_url` (falling back to
   the album cover) with a 12 s timeout and a small in-memory cache. Lock-screen
   and Control Center play/pause/toggle, next, previous and seek commands call
@@ -201,9 +202,10 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
   connection and stamps `owner_device_id`, `owner_device_name`, `updated_at`
   and `revision`.
 - Remote commands are routed to an explicit target or the current owner. The
-  target executes the command against Soloist or Spotify Connect, publishes a
-  new snapshot, and sends `command_result`; the backend relays `command_ack`
-  to the controller. Offline targets get an immediate `target_offline` ack.
+  target executes the command against Soloist, its own local players, or (on
+  the iPhone) opens the official Spotify app, publishes a new snapshot where
+  applicable, and sends `command_result`; the backend relays `command_ack` to
+  the controller. Offline targets get an immediate `target_offline` ack.
   The chosen playback device (`playback_device_id`) is authoritative: the
   desktop refuses forwarded commands while unsynced or while another device
   is chosen (except `pause`, a safe backstop on sign-out) and answers with an
@@ -263,10 +265,17 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
   its own state; the old device pauses (desktop pauses Soloist; iPhone stops
   its own players). While unsynced, the backend ignores `playback_state`,
   answers `remote_command` with `sync_disabled` and does not relay live
-  visualizer frames; each device plays its own music. Spotify allows one
-  active stream per account, so starting Spotify on the phone replaces
-  Soloist playback; local and server songs on the phone can still play
-  alongside Soloist.
+  visualizer frames; each device plays its own music.
+- Desktop `apply_sync_settings` stops Harmonia's Soloist process whenever
+  another device is the chosen playback device, even while sync is off.
+  Soloist is paused first, then stopped so the PC disappears from Spotify's
+  device list and mobile Spotify no longer auto-connects to the desktop.
+  `HostState.soloist_suspended` records that Harmonia stopped it; choosing the
+  PC again (or turning sync off) restarts Soloist off the WebSocket task, and
+  `soloist::start` refuses to run while another device is chosen in sync mode
+  (with a post-connect re-check). Soloist that Harmonia did not start is never
+  killed. Starting PC playback while unsynced restarts Soloist and reclaims
+  `playback_device_id` for the PC.
 - Switching the chosen device from the PC to the iPhone (`sync_set_device`)
   captures the Spotify track Soloist was on and sends a remote `play` command
   to the iPhone after the switch; `sync_set_enabled` does the same when
@@ -275,10 +284,37 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
   iPhone's **Play from** picker changes the device), sending the playing
   Spotify track to the newly chosen device once (same device + track within
   8 seconds is deduplicated). On the iPhone, choosing **This iPhone** while
-  the PC plays captures the shared Spotify track and starts it on the phone,
-  which picks up remote `play` commands even when idle (see below), so a
-  Spotify song moves from Soloist to the official Spotify app with no upload.
-- Server music library: the iPhone uploads audio over `POST /v1/library/tracks`
+  the PC plays captures the shared Spotify track and opens it in the official
+  Spotify app; the iPhone also opens remote `play` commands in Spotify, so a
+  Spotify song moves from Soloist to the phone with no upload and no Spotify
+  Connect call.
+### Phone Spotify without Spotify Connect
+- The iPhone app does not call Spotify Connect endpoints
+  (`/v1/playback/connect-devices`, `/v1/playback/handoff`, `/v1/player/*`)
+  and has no Connect device picker or polling. Spotify songs tapped on the
+  phone call `PUT /v1/sync/device` for this iPhone (also while unsynced, so
+  the backend broadcasts `sync_state` and the PC steps aside without enabling
+  sync), stop local/server players, and open `spotify:<type>:<id>` in the
+  official Spotify app (`openSpotifyApp(uri:)`). The Spotify app plays on the
+  phone itself. A short same-URI debounce ignores duplicate open requests when
+  the PC handoff and the phone tap fire together; a rejected open is forgotten
+  so a retry works.
+- `startSpotifyOnPhone` makes the iPhone the chosen device first, then opens
+  the Spotify app; **Play from → This iPhone**, the Playback target sheet, the
+  Devices Spotify row and the Now Playing empty state all use this path.
+- The backend Connect proxy endpoints remain for the desktop UI and other
+  clients, but the iPhone flow does not use them.
+- Handoff PC → phone: the desktop captures the current Soloist Spotify URI on
+  a chosen-device switch and sends `PlayerCommand::Play { uri }` over
+  Harmonia's sync WebSocket. The iPhone opens that URI in the official
+  Spotify app and acknowledges the command. No Spotify Web API call is made
+  for this handoff.
+- Harmonia cannot read or control playback inside the Spotify app. The iPhone
+  ignores phone-owned server snapshots, shows no fake track, and answers
+  non-open remote commands while Spotify is unmanaged with a clear error.
+  Local files and Harmonia library songs still publish `PlaybackSnapshot`
+  and accept remote commands when the iPhone is chosen.
+- Harmonia library: the iPhone uploads audio over `POST /v1/library/tracks`
   (raw body, max 40 MiB, MP3/M4A/MP4/WAV/FLAC). The backend streams the upload
   to `<library_dir>/<account_id>/<id>.<ext>` (default `library` next to the
   SQLite file, `/data/library` in Docker), decodes it with Symphonia in a
@@ -291,42 +327,8 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
   songs show visuals without a PC or sync. Audio streams from
   `GET /v1/library/tracks/{id}/audio` with Range support; the iPhone downloads
   a song once into its cache and plays it with AVPlayer.
-- Phone-owned server songs publish the same `PlaybackSnapshot` shape
-  (`source: local`, `track.uri: library:<id>`, context kind `library`) and
-  accept remote play/pause/next/previous/seek/volume commands when the iPhone
-  is the chosen playback device.
-
-### Handoff and independent mobile playback
-- The backend proxies `GET /v1/player/devices` and
-  `POST /v1/playback/handoff` (`PUT /me/player` transfer) so a phone can move
-  the Spotify session between the desktop Soloist (visible as a Connect
-  device) and the iPhone's official Spotify app. Spotify Connect keeps the
-  position continuous. When the chosen Connect device is a computer that
-  matches a signed-in Harmonia desktop by name, the iPhone selects that PC as
-  the playback device and only sends the Spotify transfer; the PC's Soloist
-  publishes the session, and the phone does not set `connectTarget` or poll
-  the PC's Connect device as its own.
-- To play on the phone without the desktop, the iOS app transfers to the
-  iPhone's Connect device and sends `/v1/player/play`, `/pause`, `/next`,
-  `/previous`, `/seek`, `/volume`, `/shuffle`, `/repeat`, `/player/queue`.
-  The backend proxies these to Spotify Web API with optional `device_id`.
-- Automatic Spotify on the iPhone: when a Spotify item is tapped on an idle
-  iPhone (or a remote `play`/`activate` arrives while the iPhone is the
-  chosen device), `AppModel.ensurePhoneSpotifyTarget` claims the phone as
-  playback device (never while another device is chosen), refreshes
-  `/v1/playback/connect-devices`, picks the official Spotify app on this
-  iPhone (an unrestricted `smartphone` device matching the phone name, or
-  the only smartphone), sets it as `connectTarget` and starts playback with
-  `/v1/player/play?device_id`. Phone polling ignores Spotify state whose
-  active device id differs from `connectTarget`, and stale phone-owned
-  snapshots restored after a relaunch are dropped when no phone Connect
-  device exists. If
-  Spotify does not list the phone yet, the app opens `spotify:<type>:<id>`
-  through the `spotify` URL scheme (`LSApplicationQueriesSchemes`) and adopts
-  the phone's Connect device on the next foreground (`pendingSpotifyAdopt`)
-  without changing the chosen playback device. No upload or PC is needed.
 - For local files, iOS uses its own AVAudioEngine pipeline; no Spotify or
-  backend dependency is needed once signed in/paird for sync.
+  backend dependency is needed once signed in/paired for sync.
 
 ## Storage (backend SQLite)
 
@@ -396,11 +398,13 @@ baked visualizer files). Back up the whole volume (see `docs/DEPLOYMENT.md`).
 
 ## Known platform limits (by design)
 
-1. Full Spotify tracks cannot stream inside Harmonia on iOS; the official
-   Spotify app plays them under Harmonia's Connect control.
+1. Full Spotify tracks cannot stream inside Harmonia on iOS. Harmonia opens
+   the official Spotify app with `spotify:` links and does not use Spotify
+   Connect; Harmonia cannot read or control playback inside the Spotify app.
 2. iOS cannot capture the official Spotify app's audio. Local files show live
-   on-device FFT; PC-owned playback mirrors the PC's relayed live frames;
-   Spotify playback owned by the iPhone itself stays an ambient visual.
+   on-device FFT; server songs show baked frames; PC-owned playback mirrors
+   the PC's relayed live frames; Spotify in the iPhone's own app has no
+   Harmonia visuals.
 3. Soloist has no queue removal or arbitrary queue jump; Harmonia offers add
    to queue, skip and play-uri (track selection).
 4. Windows visualisation uses WASAPI process loopback and needs Windows 11

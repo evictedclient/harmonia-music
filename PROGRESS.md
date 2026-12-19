@@ -2,9 +2,65 @@
 
 Updated: 2026-12-19
 
-## Release v0.4.2 — sync bug fixes across backend, desktop and iPhone (latest)
+## Release v0.4.3 — Spotify on the iPhone without Spotify Connect (latest)
 
-- Sync fixes (tag `v0.4.2` on `3e4b0b4`, latest, iOS build 15):
+- No-Connect phone playback (iOS build 16):
+  - iPhone (`AppModel.swift`, `APIClient.swift`, `Models.swift`, views): removed
+    all Spotify Connect use from the iPhone app: `connectDevices`,
+    `connectTarget`, Connect device rows/pickers, phone polling
+    (`refreshPhoneState`/`startPhonePolling`), target adoption
+    (`ensurePhoneSpotifyTarget`/`adoptPendingSpotifyTarget`), Web API handoff
+    and `/v1/player/*` calls. Spotify songs tapped on the phone select This
+    iPhone (`PUT /v1/sync/device`, also while unsynced so the PC steps aside
+    without enabling sync), stop local/server players, and open the official
+    Spotify app with `spotify:` links (`startSpotifyOnPhone` /
+    `playSpotifyOnPhone`). `choosePlaybackDevice`, the Playback target sheet,
+    the Devices row and the Now Playing empty state use the same path. A
+    same-URI 5 s debounce covers the PC handoff + phone tap double open and is
+    cleared when iOS rejects an open. Incoming `.play(uri)`/`.activate` open
+    Spotify and acknowledge; other transports answer with a clear "control it
+    in the Spotify app" error. Phone-owned server snapshots are ignored while
+    local/library songs still publish and accept remote commands.
+    `claimPhonePlaybackDeviceIfNeeded` also claims when no device was chosen.
+  - Desktop (`backend.rs`, `commands.rs`, `state.rs`, `soloist.rs`): when
+    another device is chosen as playback device (even while unsynced),
+    `apply_sync_settings` pauses Soloist and then stops the Harmonia-managed
+    Soloist process so the PC leaves Spotify's device list and mobile Spotify
+    plays on the phone. `HostState.soloist_suspended` remembers that Harmonia
+    stopped it; choosing the PC again / turning sync off restarts Soloist on a
+    background task. `soloist::start` refuses to run while another device is
+    chosen in sync mode (with a post-connect re-check) and clears the flag only
+    after that guard passes; stopping a Starting Soloist no longer leaves a
+    spurious Error status/toast (generation checks in both failure branches).
+    Starting PC playback while unsynced after the phone stepped Soloist aside
+    restarts Soloist and reclaims `playback_device_id` for the PC. Only
+    Harmonia's own child process is killed; external Soloist is never touched.
+  - Docs: `USAGE.md` (sync/device choice, phone Spotify, "Choosing the phone vs
+    the PC", no-Connect behavior), `ARCHITECTURE.md` (new "Phone Spotify
+    without Spotify Connect" section, Soloist stop/restart, updated map and
+    limits), `README.md`, `SETUP.md`, `SIDELOADING.md`, `DESIGN.md`,
+    `RESEARCH.md` (2026-12-19 research: no official iOS streaming SDK,
+    librespot/Web Playback limitations, mobile Spotify auto-connect) and the
+    iPhone sign-in footnote updated.
+- Version bumped to 0.4.3 (iOS build 16) across Cargo workspace/lockfile,
+  desktop package/lockfile, `tauri.conf.json`, UI version and fixtures, iOS
+  `project.yml` and the iOS version fallback.
+- Checks after the edits: `cargo test --locked -p harmonia-desktop` (11 passed),
+  `cargo check --locked -p harmonia-desktop` and desktop `npm run build`
+  passed. Swift compile is verified by the macOS tag CI run; not run on a
+  device or simulator. No backend source changes; live backend stays 0.3.0.
+- Audit: one `freebuff-auditor` pass over the v0.4.3 changes; applied fixes:
+  always re-PUT `/v1/sync/device` when opening Spotify, block Soloist start
+  while another device is chosen in sync mode, generation-check Soloist start
+  failures, move resumed Soloist start off the WebSocket task, clear the
+  Spotify-open debounce on failure, remove the unused shuffle payload, and
+  add the PC → iPhone background caveat to docs. Left as known limits: iOS
+  background cannot receive the handoff command or launch Spotify; no live
+  iPhone/Spotify test.
+
+## Release v0.4.2 — sync bug fixes across backend, desktop and iPhone (superseded by v0.4.3)
+
+- Sync fixes (tag `v0.4.2` on `3e4b0b4`, iOS build 15):
   - Backend (`ws.rs` `stop_playback_after_device_leave`): signing out or
     revoking a device now always clears `playback_device_id` when it was the
     chosen device (even when sync is off), updates the hub cache and
@@ -1106,15 +1162,22 @@ Updated: 2026-12-19
   baked visualizer playback and sync toggle/device choice still need live or
   device checks. Upload decoding in the automated test uses WAV; MP3, M4A and
   FLAC uploads were not exercised by a sample file.
+- v0.4.3 was not run on a phone or simulator: iPhone Spotify deep-link opens
+  (`spotify:track/album/playlist:`), Soloist stop/restart when switching Play
+  from This iPhone ↔ PC, unsynced step-aside/reclaim, and PC → iPhone handoff
+  while the Harmonia app is active still need live checks.
 - Playlist/library mutations against a live Spotify account.
 
 ## Known limits
 
-- iOS cannot stream full Spotify tracks inside a third-party app; "Spotify on
-  this iPhone" hands playback to the official Spotify app via Connect. Live FFT
-  visuals run for local files, and PC-owned playback is mirrored live to the
-  iPhone over the relay; Spotify playback owned by the iPhone itself stays an
-  ambient visual.
+- iOS cannot stream full Spotify tracks inside a third-party app. Harmonia on
+  the iPhone opens the official Spotify app with `spotify:` links and stops
+  Soloist on the PC so Spotify plays on the phone; it does not use Spotify
+  Connect and cannot read or control the Spotify app's playback. Mobile
+  Spotify can still auto-connect to a separately running Soloist on the PC.
+  Live FFT visuals run for local files, server songs use baked frames, and
+  PC-owned playback is mirrored live to the iPhone over the relay; Spotify in
+  the iPhone's own app has no Harmonia visuals.
 - Soloist and Spotify API keys are user-supplied and not bundled. Soloist builds
   expire after 90 days.
 - Spotify Development Mode limits catalogue sections and allows up to five

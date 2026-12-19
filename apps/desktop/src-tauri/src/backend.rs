@@ -228,10 +228,11 @@ pub async fn refresh_session(
     Err(err)
 }
 
-/// Apply sync mode / chosen playback device locally. When the iPhone is
-/// chosen, Soloist pauses and the desktop stops publishing; when this PC is
-/// chosen again (or sync turns off), the local Soloist snapshot comes back
-/// and is shared when appropriate.
+/// Apply sync mode / chosen playback device locally. When another device (the
+/// iPhone) is chosen for Spotify, Soloist is paused and then stopped so mobile
+/// Spotify does not connect back to this PC; when this PC is chosen again (or
+/// sync turns off), Soloist restarts and the local snapshot is shared when
+/// appropriate.
 pub async fn apply_sync_settings(
     app: &AppHandle,
     state: &Arc<HostState>,
@@ -245,44 +246,90 @@ pub async fn apply_sync_settings(
     };
     let chosen_local = is_local(settings.playback_device_id.as_deref());
     let old_chosen_local = is_local(old.playback_device_id.as_deref());
+    let chosen_other = !chosen_local;
     let local_visible = !settings.sync_enabled || chosen_local;
     let was_local_visible = !old.sync_enabled || old_chosen_local;
     state.set_sync_controls(app, &settings);
 
-    if settings.sync_enabled && !chosen_local {
-        if was_local_visible && local_id.is_some() {
-            // Another device plays the shared session; quiet Soloist.
+    if chosen_other {
+        if settings.sync_enabled && was_local_visible && local_id.is_some() {
+            // Another device plays the shared session; quiet Soloist first.
             let _ = state
                 .execute_local_command(&PlayerCommand::Pause)
                 .await;
         }
-        if was_local_visible {
+        let running = matches!(
+            state.soloist.lock().await.status.state,
+            crate::state::SoloistState::Running | crate::state::SoloistState::Starting
+        );
+        if running {
+            // Stop the Harmonia-managed Soloist process. Its Spotify Connect
+            // device disappears and mobile Spotify plays on the phone itself.
+            // Soloist that Harmonia did not start is never killed.
+            let _ = crate::soloist::stop(state, app).await;
+            state
+                .soloist_suspended
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            *state
+                .local_playback
+                .lock()
+                .expect("local playback lock poisoned") = None;
+            state.set_displayed_playback(app, None);
+        } else if settings.sync_enabled && was_local_visible {
             state.set_displayed_playback(app, None);
         }
-    } else if local_visible && !was_local_visible {
-        // Switching back to this PC (or turning sync off): show local state.
-        let local = state
-            .local_playback
-            .lock()
-            .expect("local playback lock poisoned")
-            .clone();
-        state.set_displayed_playback(app, local.clone());
-        if settings.sync_enabled {
+    } else {
+        if local_visible && !was_local_visible {
+            // Switching back to this PC (or turning sync off): show local state.
+            let local = state
+                .local_playback
+                .lock()
+                .expect("local playback lock poisoned")
+                .clone();
+            state.set_displayed_playback(app, local.clone());
+            if settings.sync_enabled {
+                if let Some(snapshot) = local {
+                    state.publish_local_snapshot(app, snapshot);
+                }
+            }
+        } else if settings.sync_enabled && local_visible && !old.sync_enabled {
+            // Sync just turned on with this PC chosen: share what is playing now.
+            let local = state
+                .local_playback
+                .lock()
+                .expect("local playback lock poisoned")
+                .clone();
             if let Some(snapshot) = local {
-                state.publish_local_snapshot(app, snapshot);
+                let owner_self = local_id.as_deref() == Some(snapshot.owner_device_id.as_str());
+                if owner_self {
+                    state.publish_local_snapshot(app, snapshot);
+                }
             }
         }
-    } else if settings.sync_enabled && local_visible && !old.sync_enabled {
-        // Sync just turned on with this PC chosen: share what is playing now.
-        let local = state
-            .local_playback
-            .lock()
-            .expect("local playback lock poisoned")
-            .clone();
-        if let Some(snapshot) = local {
-            let owner_self = local_id.as_deref() == Some(snapshot.owner_device_id.as_str());
-            if owner_self {
-                state.publish_local_snapshot(app, snapshot);
+        // Resume Soloist that was stopped when the phone became the player.
+        // Run it off the WebSocket task so a slow start does not stall sync
+        // traffic; `soloist::start` re-checks the chosen device itself and
+        // clears the suspended flag only after that guard passes.
+        let should_resume = state
+            .soloist_suspended
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if should_resume {
+            let configured = {
+                let config = state.config.lock().expect("config lock poisoned");
+                config.soloist_binary_path.is_some() && config::load_soloist_key().is_some()
+            };
+            if configured {
+                let state = state.clone();
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = crate::soloist::start(&state, &app).await {
+                        tracing::warn!(error = %err, "could not resume Soloist for this PC");
+                    }
+                });
+            } else {
+                state
+                    .soloist_suspended
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
             }
         }
     }

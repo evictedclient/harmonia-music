@@ -162,6 +162,25 @@ pub async fn configure(
 pub async fn start(state: &Arc<HostState>, app: &AppHandle) -> Result<SoloistStatus, BridgeError> {
     // Serialize start attempts.
     let _start_guard = state.ws_connect_lock.lock().await;
+    // While synced with another device chosen, Soloist must stay stopped so
+    // mobile Spotify does not connect back to this PC.
+    let chosen_other = {
+        let sync = state.sync_settings();
+        sync.sync_enabled
+            && sync
+                .playback_device_id
+                .as_deref()
+                .is_some_and(|id| state.local_device_id().as_deref() != Some(id))
+    };
+    if chosen_other {
+        return Err(BridgeError::new(
+            "not_chosen_device",
+            "This PC is not the chosen playback device. Choose this PC under Play from first.",
+        ));
+    }
+    state
+        .soloist_suspended
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     stop_internal(state, app).await;
 
     let (binary_path, device_name, api_key) = {
@@ -296,6 +315,9 @@ pub async fn start(state: &Arc<HostState>, app: &AppHandle) -> Result<SoloistSta
             tracing::warn!(error = %err, "Soloist endpoint did not appear");
             stop_internal(state, app).await;
             let mut soloist = state.soloist.lock().await;
+            if soloist.generation != generation {
+                return Ok(soloist.status.clone());
+            }
             soloist.status.state = SoloistState::Error;
             soloist.status.message = Some(
                 "Soloist did not start its local socket. Check your Soloist build and API key."
@@ -317,6 +339,9 @@ pub async fn start(state: &Arc<HostState>, app: &AppHandle) -> Result<SoloistSta
             tracing::warn!(error = %err, "failed to connect to Soloist WebSocket");
             stop_internal(state, app).await;
             let mut soloist = state.soloist.lock().await;
+            if soloist.generation != generation {
+                return Ok(soloist.status.clone());
+            }
             soloist.status.state = SoloistState::Error;
             soloist.status.message = Some("Could not connect to Soloist's local socket.".into());
             let status = soloist.status.clone();
@@ -326,6 +351,23 @@ pub async fn start(state: &Arc<HostState>, app: &AppHandle) -> Result<SoloistSta
         }
     };
     let ws_port = port_from_ws_url(&endpoint);
+    {
+        // Re-check after the slow connect: the phone may have become chosen
+        // while this start was waiting, in which case Soloist must not stay up.
+        let sync = state.sync_settings();
+        let blocked = sync.sync_enabled
+            && sync
+                .playback_device_id
+                .as_deref()
+                .is_some_and(|id| state.local_device_id().as_deref() != Some(id));
+        if blocked {
+            stop_internal(state, app).await;
+            return Err(BridgeError::new(
+                "not_chosen_device",
+                "This PC is not the chosen playback device. Choose this PC under Play from first.",
+            ));
+        }
+    }
     let status = {
         let mut soloist = state.soloist.lock().await;
         if soloist.generation != generation {
@@ -471,6 +513,9 @@ async fn stop_internal(state: &Arc<HostState>, app: &AppHandle) {
 }
 
 pub async fn stop(state: &Arc<HostState>, app: &AppHandle) -> Result<SoloistStatus, BridgeError> {
+    state
+        .soloist_suspended
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     stop_internal(state, app).await;
     let mut soloist = state.soloist.lock().await;
     if matches!(

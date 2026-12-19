@@ -28,8 +28,8 @@ struct SystemNowPlayingItem {
 }
 
 /// Publishes the current track to iOS Now Playing / Lock Screen / Control
-/// Center for every playback route (local files, Spotify Connect target and
-/// PC-owned playback) and sends lock-screen commands back to the app.
+/// Center for every playback route (local files, library songs and remote PC
+/// playback) and sends lock-screen commands back to the app.
 @MainActor
 final class SystemNowPlaying {
     var onPlay: (() -> Void)?

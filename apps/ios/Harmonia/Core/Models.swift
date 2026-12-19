@@ -7,7 +7,7 @@ enum HarmoniaAppVersion {
     static let string: String = {
         let raw = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "0.4.2" : trimmed
+        return trimmed.isEmpty ? "0.4.3" : trimmed
     }()
 }
 
@@ -269,32 +269,6 @@ struct SyncSettingsResponse: Codable, Equatable {
     let playback_device_id: String?
 }
 
-// MARK: - Connect devices
-
-struct ConnectDevice: Codable, Equatable, Identifiable {
-    let id: String
-    let name: String
-    let device_type: String?
-    let is_active: Bool
-    let is_private_session: Bool
-    let is_restricted: Bool
-    let volume_percent: Int?
-
-    var iconName: String {
-        let t = (device_type ?? "").lowercased()
-        if t.contains("smartphone") || t.contains("tablet") { return "iphone" }
-        if t.contains("computer") { return "desktopcomputer" }
-        if t.contains("tv") || t.contains("castvideo") { return "tv" }
-        if t.contains("speaker") || t.contains("castaudio") { return "hifispeaker" }
-        if t.contains("game") { return "gamecontroller" }
-        return "hifispeaker.2"
-    }
-}
-
-struct ConnectDevicesResponse: Codable, Equatable {
-    let devices: [ConnectDevice]
-}
-
 // MARK: - Playback models
 
 enum PlaybackStatus: String, Codable {
@@ -306,6 +280,8 @@ enum PlaybackStatus: String, Codable {
 
 enum PlaybackSource: String, Codable {
     case soloist
+    /// Legacy snapshots stored by older builds. Harmonia no longer uses
+    /// Spotify Connect; the case stays so old server snapshots still decode.
     case connect
     case local
     case notPlaying = "none"
@@ -376,18 +352,6 @@ struct PlaybackSnapshot: Codable, Equatable {
     var revision: UInt64 = 0
 
     var isPlaying: Bool { status == .playing || status == .buffering }
-}
-
-struct SpotifyPlayerState: Codable, Equatable {
-    let device: ConnectDevice?
-    let status: PlaybackStatus
-    let track: Track?
-    let context_uri: String?
-    let position_ms: UInt64
-    let timestamp_ms: Int64
-    let shuffle: Bool
-    let `repeat`: RepeatMode
-    let volume_percent: Int?
 }
 
 enum PlayerCommand: Equatable {

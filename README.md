@@ -12,24 +12,25 @@ all Rust.
   Resonance stage and full Stage view can show synced or plain lyrics from
   [LRCLIB](https://lrclib.net).
 - **iPhone companion** — SwiftUI app with QR login/pairing, real-time remote
-  control, Spotify Connect handoff, independent playback through the official
-  Spotify app, and an offline local-file player with live FFT visualiser.
-  Spotify songs, albums and playlists tapped on the iPhone start in the
-  official Spotify app on the iPhone automatically through Spotify Connect
-  (Spotify Premium needed), with no upload; choosing the iPhone as the
-  playback device on the PC hands the current Spotify song over the same way
-  (the iPhone must be online).
+  control, independent playback through the official Spotify app (no Spotify
+  Connect), and an offline local-file player with live FFT visualiser.
+  Spotify songs, albums and playlists tapped on the iPhone select This iPhone,
+  stop Soloist on the PC so mobile Spotify does not connect back to the
+  desktop, and open in the official Spotify app on the phone (Spotify Premium
+  needed; no upload). When the PC was playing a Spotify song, Harmonia sends
+  its track URI over its own WebSocket so the iPhone opens the same song.
   Now Playing / Lock Screen / Control Center show the current track metadata
-  and cover art for local files, Spotify on the iPhone and PC-owned playback,
-  plus track info and controls for server songs, and Now Playing has the same
-  LRCLIB lyrics card as the desktop app. Songs uploaded to the server play on the
-  iPhone with visualizer frames baked on upload, so visuals work without the
-  PC. A Sync / Unsync button on both apps shares one session (with a choice
-  of playback device); when unsynced, the iPhone can play local and server
-  songs alongside the PC, while Spotify itself plays on one device at a time.
+  and cover art for local files, server songs and PC-owned playback, and Now
+  Playing has the same LRCLIB lyrics card as the desktop app. Songs uploaded
+  to the server play on the iPhone with visualizer frames baked on upload, so
+  visuals work without the PC. A Sync / Unsync button on both apps shares one
+  session (with a choice of playback device); when unsynced, the iPhone can
+  play local and server songs alongside the PC, while Spotify itself plays on
+  one device at a time.
 - **Backend** — single-binary Axum + SQLite service that brokers Spotify OAuth,
   encrypts tokens at rest, pairs devices by QR, syncs playback state, settings,
-  queues and history over WebSockets, and proxies Connect controls. Runs on a
+  queues and history over WebSockets, and proxies desktop Connect and Spotify
+  Web API controls. Runs on a
   small Oracle Cloud VM with Docker and Caddy.
 - **Updates** — the Windows app checks for and auto-installs signed releases
   through the Tauri updater (with manual check/install in Settings); the
@@ -47,18 +48,20 @@ the system design.
 ## Downloads
 
 Latest release: <https://github.com/evictedclient/harmonia-music/releases/latest>
-(`v0.4.2`). `v0.4.2` fixes sync bugs across the backend, Windows app and
+(`v0.4.3`). `v0.4.3` removes Spotify Connect from the iPhone app: Spotify
+songs tapped on the phone open in the official Spotify app and play on the
+phone, and choosing This iPhone stops Soloist on the PC so mobile Spotify no
+longer auto-connects to the desktop; switching back to the PC restarts
+Soloist. `v0.4.2` fixed sync bugs across the backend, Windows app and
 iPhone app: a revoked chosen device clears cleanly, stale remote commands and
 stale snapshots are ignored, switching playback from the iPhone continues the
 current Spotify song on the newly chosen device, and phone → PC handoff
 selects the PC instead of treating its Soloist device as the iPhone's player.
-`v0.4.1` makes Spotify songs play on the iPhone with no upload: tapping a
-Spotify song, album, playlist or artist on an idle iPhone starts it in the
-official Spotify app on the iPhone through Spotify Connect, choosing the
-iPhone as the playback device on the PC hands the current Soloist song over,
-and the iPhone takes control again when you return to Harmonia. `v0.4.0`
-introduced this and `v0.4.1` fixes audit findings (phone-only target selection,
-remote play acknowledgement, episodes, idle Add to queue, unsynced copy).
+`v0.4.1` made Spotify songs play on the iPhone with no upload through the
+official Spotify app and Spotify Connect (superseded by v0.4.3). `v0.4.0`
+introduced that flow and `v0.4.1` fixed audit findings (phone-only target
+selection, remote play acknowledgement, episodes, idle Add to queue, unsynced
+copy).
 Earlier, `v0.3.2` fixed desktop media keys, lowered baked visualizer memory,
 confirmed server song deletion and improved error messages; `v0.3.0` added
 the Sync / Unsync button on Windows and iPhone with a playback-device choice
@@ -126,7 +129,7 @@ docs/                  research, architecture, API contract, design, guides
 | [`docs/SETUP.md`](docs/SETUP.md) | Prerequisites, Spotify developer app, local development |
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Oracle Cloud VM, Docker, Caddy, GitHub image builds |
 | [`docs/SIDELOADING.md`](docs/SIDELOADING.md) | Build and install the IPA with SideStore, AltStore or Sideloadly |
-| [`docs/USAGE.md`](docs/USAGE.md) | Everyday use, Soloist setup, remote control, handoff, visualiser |
+| [`docs/USAGE.md`](docs/USAGE.md) | Everyday use, Soloist setup, remote control, phone Spotify, visualiser |
 | [`docs/API.md`](docs/API.md) | REST/WebSocket/pairing contract |
 | [`docs/DESIGN.md`](docs/DESIGN.md) | Tide-line instrument design system |
 | [`docs/SECURITY.md`](docs/SECURITY.md) | Threat model, secrets, token handling, reporting |
@@ -155,20 +158,22 @@ Spotify redirect URI and getting your own Spotify Soloist build.
 ## Important platform facts
 
 - **Spotify Premium is required** for the Spotify developer app (Development
-  Mode), Soloist playback and mobile Connect control. Soloist API keys are
-  personal: generate your own; Harmonia never embeds or shares one.
+  Mode), Soloist playback and Spotify playback in the official iPhone app.
+  Soloist API keys are personal: generate your own; Harmonia never embeds or
+  shares one.
 - **Soloist is not bundled.** Download it from Spotify and point Harmonia at
   the executable. Builds expire 90 days after their build date.
-- **iOS cannot stream full Spotify tracks in a third-party app.** Mobile
-  playback uses the official Spotify app via Connect, controlled by Harmonia.
-  Harmonia's built-in local-file player plays audio you own.
+- **iOS cannot stream full Spotify tracks in a third-party app.** On the
+  iPhone, Harmonia opens the official Spotify app with a deep link and stops
+  Soloist on the PC so Spotify plays on the phone; it does not use Spotify
+  Connect. Harmonia's built-in players play local files and server songs.
 - **Audio-reactive visuals** capture only Soloist's process tree on Windows
   with WASAPI process loopback (Windows 11 / build 20348 or newer), so other
   apps on the PC do not move them. The
   iPhone mirrors the PC's live visualizer when the PC owns playback (compact
   spectrum frames over the sync WebSocket, no audio) and runs live FFT for
-  local files; Spotify playback owned by the iPhone itself stays ambient
-  because iOS does not allow capturing another app's audio.
+  local files; when Spotify plays in its own app on the iPhone, Harmonia
+  shows no visuals because iOS does not allow capturing another app's audio.
 - **Sideloaded builds are unsigned here.** SideStore, AltStore or Sideloadly
   signs on your device with your free Apple ID (7-day expiry, 3-app limit).
 

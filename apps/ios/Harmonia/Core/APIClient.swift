@@ -72,48 +72,6 @@ private struct LibraryItemsBody: Encodable {
     let uris: [String]
 }
 
-private struct HandoffBody: Encodable {
-    let device_id: String
-    let play: Bool?
-}
-
-private struct DeviceScopedBody: Encodable {
-    let device_id: String?
-}
-
-private struct PlayBody: Encodable {
-    let device_id: String?
-    let uris: [String]?
-    let context_uri: String?
-    let offset_uri: String?
-    let position_ms: UInt64?
-}
-
-private struct SeekBody: Encodable {
-    let device_id: String?
-    let position_ms: UInt64
-}
-
-private struct VolumeBody: Encodable {
-    let device_id: String?
-    let volume: Int
-}
-
-private struct ShuffleBody: Encodable {
-    let device_id: String?
-    let enabled: Bool
-}
-
-private struct RepeatBody: Encodable {
-    let device_id: String?
-    let mode: RepeatMode
-}
-
-private struct QueueAddBody: Encodable {
-    let device_id: String?
-    let uri: String
-}
-
 private struct SyncModeBody: Encodable {
     let enabled: Bool
 }
@@ -485,66 +443,6 @@ actor APIClient {
     func setSaved(uri: String, saved: Bool) async throws {
         let body = try encode(LibraryItemsBody(uris: [uri]))
         try await authorizedNoContent(method: saved ? "PUT" : "DELETE", path: "/v1/catalog/library", bodyData: body)
-    }
-
-    // MARK: - Connect & player
-
-    func connectDevices() async throws -> ConnectDevicesResponse {
-        try await authorizedRequest(ConnectDevicesResponse.self, method: "GET", path: "/v1/playback/connect-devices")
-    }
-
-    func handoff(deviceId: String, play: Bool = true) async throws {
-        let body = try encode(HandoffBody(device_id: deviceId, play: play))
-        try await authorizedNoContent(method: "POST", path: "/v1/playback/handoff", bodyData: body)
-    }
-
-    func playerState() async throws -> SpotifyPlayerState {
-        try await authorizedRequest(SpotifyPlayerState.self, method: "GET", path: "/v1/player/state")
-    }
-
-    func playerPlay(deviceId: String?, uris: [String]? = nil, contextUri: String? = nil, offsetUri: String? = nil, positionMs: UInt64? = nil) async throws {
-        let body = try encode(PlayBody(device_id: deviceId, uris: uris, context_uri: contextUri, offset_uri: offsetUri, position_ms: positionMs))
-        try await authorizedNoContent(method: "POST", path: "/v1/player/play", bodyData: body)
-    }
-
-    func playerPause(deviceId: String?) async throws {
-        let body = try encode(DeviceScopedBody(device_id: deviceId))
-        try await authorizedNoContent(method: "POST", path: "/v1/player/pause", bodyData: body)
-    }
-
-    func playerNext(deviceId: String?) async throws {
-        let body = try encode(DeviceScopedBody(device_id: deviceId))
-        try await authorizedNoContent(method: "POST", path: "/v1/player/next", bodyData: body)
-    }
-
-    func playerPrevious(deviceId: String?) async throws {
-        let body = try encode(DeviceScopedBody(device_id: deviceId))
-        try await authorizedNoContent(method: "POST", path: "/v1/player/previous", bodyData: body)
-    }
-
-    func playerSeek(deviceId: String?, positionMs: UInt64) async throws {
-        let body = try encode(SeekBody(device_id: deviceId, position_ms: positionMs))
-        try await authorizedNoContent(method: "POST", path: "/v1/player/seek", bodyData: body)
-    }
-
-    func playerVolume(deviceId: String?, volume: Int) async throws {
-        let body = try encode(VolumeBody(device_id: deviceId, volume: min(100, max(0, volume))))
-        try await authorizedNoContent(method: "POST", path: "/v1/player/volume", bodyData: body)
-    }
-
-    func playerShuffle(deviceId: String?, enabled: Bool) async throws {
-        let body = try encode(ShuffleBody(device_id: deviceId, enabled: enabled))
-        try await authorizedNoContent(method: "POST", path: "/v1/player/shuffle", bodyData: body)
-    }
-
-    func playerRepeat(deviceId: String?, mode: RepeatMode) async throws {
-        let body = try encode(RepeatBody(device_id: deviceId, mode: mode))
-        try await authorizedNoContent(method: "POST", path: "/v1/player/repeat", bodyData: body)
-    }
-
-    func playerQueue(deviceId: String?, uri: String) async throws {
-        let body = try encode(QueueAddBody(device_id: deviceId, uri: uri))
-        try await authorizedNoContent(method: "POST", path: "/v1/player/queue", bodyData: body)
     }
 
     // MARK: - Sync mode & chosen playback device

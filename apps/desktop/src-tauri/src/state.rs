@@ -10,7 +10,7 @@ use harmonia_protocol::{
 use harmonia_spotify::soloist::{SoloistHandle, SoloistStateMapper};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
@@ -213,6 +213,12 @@ pub struct HostState {
     pub soloist: tokio::sync::Mutex<SoloistRuntime>,
     /// PID of the Soloist process Harmonia started (0 when not running).
     pub soloist_pid: AtomicU32,
+    /// True while Harmonia stopped Soloist so the iPhone can play Spotify
+    /// without mobile Spotify connecting back to this PC.
+    pub soloist_suspended: AtomicBool,
+    /// App handle for background tasks that must start Soloist (unsynced PC
+    /// playback recovery when the phone made Soloist step aside).
+    pub app_handle: AppHandle,
     pub audio: Mutex<AudioRuntime>,
 }
 
@@ -293,6 +299,8 @@ impl HostState {
                 last_history_uri: None,
             }),
             soloist_pid: AtomicU32::new(0),
+            soloist_suspended: AtomicBool::new(false),
+            app_handle: app.clone(),
             audio: Mutex::new(AudioRuntime {
                 generation: 0,
                 handle: None,
