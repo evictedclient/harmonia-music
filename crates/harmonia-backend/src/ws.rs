@@ -818,71 +818,81 @@ pub(crate) async fn stop_playback_after_device_leave(
         Ok(stored) => stored,
         Err(_) => return,
     };
+    let chosen_was_leaving = stored.playback_device_id.as_deref() == Some(leaving_device_id);
+    let snapshot_owned_by_leaving = stored
+        .playback
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.owner_device_id == leaving_device_id);
     // While sync is off each device plays independently; signing out on one
-    // device must not pause another device's music.
-    if !stored.sync_enabled {
-        return;
-    }
-    let Some(snapshot) = stored.playback.clone() else {
-        return;
-    };
-    if snapshot.track.is_none() || snapshot.status == PlaybackStatus::Idle {
-        return;
-    }
-    let owner = stored
-        .effective_playback_device()
-        .unwrap_or_else(|| snapshot.owner_device_id.clone());
-    let has_other_owner = !owner.is_empty() && owner != leaving_device_id;
-    if has_other_owner && state.hub().is_online(account_id, &owner) {
-        let _ = state.hub().send_to(
-            account_id,
-            &owner,
-            ServerMessage::PlaybackCommand {
-                command_id: uuid::Uuid::new_v4().to_string(),
-                from_device_id: leaving_device_id.to_string(),
-                from_device_name: leaving_device_name.to_string(),
-                command: PlayerCommand::Pause,
-            },
-        );
-    }
-    if let Ok(integration) = state.spotify() {
-        let api = integration.api.clone();
-        let pause_state = state.clone();
-        let account = account_id.to_string();
-        tokio::spawn(async move {
-            let _ = tokio::time::timeout(Duration::from_secs(4), async move {
-                let _ = with_spotify_token(&pause_state, &account, |token| {
-                    let api = api.clone();
-                    async move { api.player_pause(&token, None).await }
-                })
-                .await;
-            })
-            .await;
-        });
-    }
-    let next = if has_other_owner {
-        let now = now_ms();
-        let elapsed = ((now - snapshot.position.timestamp_ms).max(0) as f64
-            * snapshot.position.speed.max(0.0))
-            .round() as u64;
-        let mut paused = snapshot.clone();
-        let max_position = paused.track.as_ref().map(|t| t.duration_ms).unwrap_or(0);
-        let mut position = paused.position.position_ms.saturating_add(elapsed);
-        if max_position > 0 {
-            position = position.min(max_position);
+    // device must not pause another device's music. The chosen playback device
+    // is still dropped below so a revoked device can never stay selected.
+    if stored.sync_enabled {
+        let active = stored
+            .playback
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.track.is_some() && snapshot.status != PlaybackStatus::Idle);
+        if active {
+            let snapshot = stored.playback.clone().unwrap_or_default();
+            let owner = stored
+                .effective_playback_device()
+                .unwrap_or_else(|| snapshot.owner_device_id.clone());
+            let has_other_owner = !owner.is_empty() && owner != leaving_device_id;
+            if has_other_owner && state.hub().is_online(account_id, &owner) {
+                let _ = state.hub().send_to(
+                    account_id,
+                    &owner,
+                    ServerMessage::PlaybackCommand {
+                        command_id: uuid::Uuid::new_v4().to_string(),
+                        from_device_id: leaving_device_id.to_string(),
+                        from_device_name: leaving_device_name.to_string(),
+                        command: PlayerCommand::Pause,
+                    },
+                );
+            }
+            if let Ok(integration) = state.spotify() {
+                let api = integration.api.clone();
+                let pause_state = state.clone();
+                let account = account_id.to_string();
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(4), async move {
+                        let _ = with_spotify_token(&pause_state, &account, |token| {
+                            let api = api.clone();
+                            async move { api.player_pause(&token, None).await }
+                        })
+                        .await;
+                    })
+                    .await;
+                });
+            }
+            let next = if has_other_owner {
+                let now = now_ms();
+                let elapsed = ((now - snapshot.position.timestamp_ms).max(0) as f64
+                    * snapshot.position.speed.max(0.0))
+                    .round() as u64;
+                let mut paused = snapshot.clone();
+                let max_position = paused.track.as_ref().map(|t| t.duration_ms).unwrap_or(0);
+                let mut position = paused.position.position_ms.saturating_add(elapsed);
+                if max_position > 0 {
+                    position = position.min(max_position);
+                }
+                paused.status = PlaybackStatus::Paused;
+                paused.position = PositionAnchor {
+                    position_ms: position,
+                    timestamp_ms: now,
+                    speed: 0.0,
+                };
+                paused
+            } else {
+                PlaybackSnapshot::default()
+            };
+            let _ = publish_server_snapshot(state, account_id, next, None).await;
+        } else if snapshot_owned_by_leaving {
+            // The stored snapshot is idle but still names the leaving device:
+            // clear it so other devices do not show a dead playback owner.
+            let _ = publish_server_snapshot(state, account_id, PlaybackSnapshot::default(), None).await;
         }
-        paused.status = PlaybackStatus::Paused;
-        paused.position = PositionAnchor {
-            position_ms: position,
-            timestamp_ms: now,
-            speed: 0.0,
-        };
-        paused
-    } else {
-        PlaybackSnapshot::default()
-    };
-    let _ = publish_server_snapshot(state, account_id, next, None).await;
-    if stored.playback_device_id.as_deref() == Some(leaving_device_id) {
+    }
+    if chosen_was_leaving {
         let _ = sqlx::query(
             "UPDATE sync_state SET playback_device_id = NULL WHERE account_id = ? AND playback_device_id = ?",
         )
@@ -891,7 +901,10 @@ pub(crate) async fn stop_playback_after_device_leave(
         .execute(state.db())
         .await;
         let updated = load_sync_state(state, account_id).await.ok();
-        let enabled = updated.as_ref().map(|s| s.sync_enabled).unwrap_or(true);
+        let enabled = updated
+            .as_ref()
+            .map(|s| s.sync_enabled)
+            .unwrap_or(stored.sync_enabled);
         state.hub().set_sync_controls(account_id, enabled, None);
         let _ = broadcast_sync_state(state, account_id, None).await;
     }

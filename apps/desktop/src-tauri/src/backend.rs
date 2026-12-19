@@ -890,15 +890,30 @@ async fn handle_server_message(app: &AppHandle, state: &Arc<HostState>, message:
             playback_device_id,
         } => {
             state.ws.lock().expect("ws lock poisoned").revision = playback_revision;
-            apply_sync_settings(
-                app,
-                state,
-                harmonia_protocol::SyncSettings {
-                    sync_enabled,
-                    playback_device_id,
-                },
-            )
-            .await;
+            let new_settings = harmonia_protocol::SyncSettings {
+                sync_enabled,
+                playback_device_id,
+            };
+            let old_settings = state.sync_settings();
+            // When another device switches playback away from this PC, continue
+            // the Spotify song it was playing on the newly chosen device. The
+            // switch can come from the iPhone UI, so this cannot live only in
+            // the Tauri `sync_set_device` command.
+            let handoff_uri = if state.local_playback_visible() {
+                crate::commands::local_spotify_track(state, true)
+            } else {
+                None
+            };
+            apply_sync_settings(app, state, new_settings.clone()).await;
+            if new_settings.sync_enabled {
+                if let Some(chosen) = new_settings.playback_device_id.as_deref() {
+                    let changed = !old_settings.sync_enabled
+                        || old_settings.playback_device_id.as_deref() != Some(chosen);
+                    if changed {
+                        crate::commands::handoff_spotify_to_device(state, chosen, handoff_uri);
+                    }
+                }
+            }
             if let Some(snapshot) = playback {
                 state.update_playback_remote(app, *snapshot, playback_revision);
                 audio::reconcile_remote_capture(state, app);
@@ -928,6 +943,19 @@ async fn handle_server_message(app: &AppHandle, state: &Arc<HostState>, message:
             command,
             ..
         } => {
+            // Ignore stale or misrouted remote commands while devices are
+            // unsynced or while another device is chosen. Pause stays allowed
+            // as a safe backstop when another device signs out.
+            let allowed = state.sync_enabled()
+                && (state.local_playback_visible() || matches!(&command, PlayerCommand::Pause));
+            if !allowed {
+                state.send_ws(ClientMessage::CommandResult {
+                    command_id,
+                    ok: false,
+                    error: Some("This PC is not the chosen playback device.".into()),
+                });
+                return;
+            }
             // Publish the predicted pause/resume state immediately; Soloist's
             // event confirms it a moment later. This removes the perceived
             // delay when the phone pauses or resumes the PC.
@@ -1004,8 +1032,40 @@ async fn handle_server_message(app: &AppHandle, state: &Arc<HostState>, message:
                 state.toast(app, "warn", "This PC was disconnected.");
                 return;
             }
+            // If the chosen playback device was revoked, fall back to this PC
+            // so the shared session is not stuck pointing at a dead device.
+            let sync = state.sync_settings();
+            let chosen_missing = signed_in
+                && sync.sync_enabled
+                && match (sync.playback_device_id.as_deref(), local_id.as_deref()) {
+                    (Some(chosen), Some(local)) => {
+                        chosen != local
+                            && !devices.iter().any(|device| device.id == chosen)
+                            && devices.iter().any(|device| device.id == local)
+                    }
+                    _ => false,
+                };
             *state.devices.lock().expect("devices lock poisoned") = devices.clone();
             state.emit(app, "devices://changed", devices);
+            if chosen_missing {
+                if let Some(local) = local_id {
+                    match api_json::<harmonia_protocol::SyncSettings>(
+                        state,
+                        app,
+                        Method::PUT,
+                        "/v1/sync/device",
+                        &[],
+                        Some(json!({ "device_id": local })),
+                    )
+                    .await
+                    {
+                        Ok(settings) => apply_sync_settings(app, state, settings).await,
+                        Err(err) => {
+                            tracing::warn!(error = %err, "could not recover revoked playback device");
+                        }
+                    }
+                }
+            }
         }
         ServerMessage::DevicePaired { device } => {
             let is_self = state.local_device_id().as_deref() == Some(device.id.as_str());

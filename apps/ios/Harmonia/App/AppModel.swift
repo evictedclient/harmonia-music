@@ -265,13 +265,25 @@ final class AppModel: ObservableObject {
         return syncEnabled ? myDeviceId : nil
     }
 
+    /// The other device that plays the shared session, if any. While synced the
+    /// chosen device is authoritative even when the shared snapshot is empty or
+    /// still names an old owner.
+    private var remotePlaybackDeviceId: String? {
+        guard syncEnabled, let myId = myDeviceId else { return nil }
+        if let chosen = playbackDeviceId {
+            return chosen == myId ? nil : chosen
+        }
+        if let owner = playback?.owner_device_id, !owner.isEmpty, owner != myId {
+            return owner
+        }
+        return nil
+    }
+
     var activeRoute: ActiveRoute {
         if localPlayer.isActive { return .local }
         if libraryPlayer.isActive { return .library }
         if let target = connectTarget { return .connect(target) }
-        if syncEnabled, let owner = playback?.owner_device_id, let myId = myDeviceId, !owner.isEmpty, owner != myId {
-            return .remote
-        }
+        if remotePlaybackDeviceId != nil { return .remote }
         return .none
     }
 
@@ -279,18 +291,24 @@ final class AppModel: ObservableObject {
         if localPlayer.isActive { return "Local files" }
         if libraryPlayer.isActive { return "Harmonia library" }
         if let target = connectTarget { return target.name }
-        if syncEnabled, let owner = playback?.owner_device_id, let myId = myDeviceId, !owner.isEmpty, owner != myId {
-            return playback?.owner_device_name ?? "Another device"
+        if let remoteId = remotePlaybackDeviceId {
+            if let snapshot = playback, snapshot.owner_device_id == remoteId, !snapshot.owner_device_name.isEmpty {
+                return snapshot.owner_device_name
+            }
+            if let device = devices.first(where: { $0.id == remoteId }) {
+                return device.name
+            }
+            return "Another device"
         }
-        if let playback, !playback.owner_device_name.isEmpty {
+        if let playback, playback.owner_device_id == myDeviceId, !playback.owner_device_name.isEmpty {
             return playback.owner_device_name
         }
         return "Nothing playing"
     }
 
     var isRemoteOwner: Bool {
-        guard syncEnabled, !localPlayer.isActive, !libraryPlayer.isActive, connectTarget == nil, let owner = playback?.owner_device_id, let myId = myDeviceId else { return false }
-        return !owner.isEmpty && owner != myId
+        guard !localPlayer.isActive, !libraryPlayer.isActive, connectTarget == nil else { return false }
+        return remotePlaybackDeviceId != nil
     }
 
     var hasActivePlayback: Bool {
@@ -393,6 +411,27 @@ final class AppModel: ObservableObject {
             return copy
         }
         me?.devices = devices
+        repairMissingPlaybackDeviceIfNeeded()
+    }
+
+    /// If the chosen playback device was revoked, choose this iPhone again so
+    /// the shared session does not stay pointed at a device that is gone.
+    private func repairMissingPlaybackDeviceIfNeeded() {
+        guard syncEnabled, !syncBusy, let myId = myDeviceId,
+              let chosen = playbackDeviceId, chosen != myId,
+              devices.contains(where: { $0.id == myId }),
+              !devices.contains(where: { $0.id == chosen }) else { return }
+        syncBusy = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let settings = try await self.api.syncSetDevice(myId)
+                self.applySyncSettingsResponse(settings)
+            } catch {
+                // Best effort; the next sync_state or device list can retry.
+            }
+            self.syncBusy = false
+        }
     }
 
     private func connectSocket() {
@@ -796,13 +835,18 @@ final class AppModel: ObservableObject {
             syncEnabled = state.sync_enabled
             playbackDeviceId = state.playback_device_id
             applySyncConsequences(previousEnabled: oldEnabled, previousDevice: oldDevice)
-            if syncEnabled, let snapshot = state.playback {
+            if let snapshot = state.playback {
                 applyRemoteSnapshot(snapshot)
+            } else if syncEnabled, playback?.owner_device_id == myDeviceId,
+                      !localPlayer.isActive, !libraryPlayer.isActive, connectTarget == nil {
+                // No stored session: drop a stale phone-owned snapshot.
+                playback = nil
             }
             if state.playback_revision > lastServerRevision {
                 lastServerRevision = state.playback_revision
             }
             applyRemoteSettings(state.settings, updatedAt: state.settings_updated_at)
+            repairMissingPlaybackDeviceIfNeeded()
             maybeRestorePhoneOwnership()
         case .playbackSnapshot(let snapshot):
             applyRemoteSnapshot(snapshot)
@@ -860,15 +904,47 @@ final class AppModel: ObservableObject {
     }
 
     private func applyRemoteSnapshot(_ snapshot: PlaybackSnapshot) {
-        guard syncEnabled else { return }
-        if let myId = myDeviceId, let chosen = playbackDeviceId, chosen != myId {
-            // Another device is chosen to play; it is the only source.
-            if localPlayer.isActive { localPlayer.stop() }
-            if libraryPlayer.isActive { libraryPlayer.stop() }
-        } else if let myId = myDeviceId, snapshot.owner_device_id != myId, (localPlayer.isActive || libraryPlayer.isActive) {
+        guard syncEnabled, let myId = myDeviceId else { return }
+        let owner = snapshot.owner_device_id
+        if let chosen = playbackDeviceId {
+            if chosen == myId {
+                // This iPhone is chosen: only its own live player or an idle
+                // snapshot may replace what it shows.
+                if owner != myId, !owner.isEmpty {
+                    if let current = playback, current.owner_device_id != myId {
+                        playback = nil
+                        refreshVisualizerWatchDemand()
+                    }
+                    return
+                }
+            } else {
+                // Another device is chosen and is the only source.
+                if localPlayer.isActive { localPlayer.stop() }
+                if libraryPlayer.isActive { libraryPlayer.stop() }
+                if owner != chosen, !owner.isEmpty {
+                    if let current = playback, current.owner_device_id != chosen {
+                        playback = nil
+                        refreshVisualizerWatchDemand()
+                    }
+                    return
+                }
+            }
+        } else if owner != myId, localPlayer.isActive || libraryPlayer.isActive {
             return
         }
-        if let myId = myDeviceId, snapshot.owner_device_id == myId {
+        if owner == myId {
+            // Live phone playback is the source of truth; never replace it with
+            // a server echo of an older phone snapshot.
+            if localPlayer.isActive || libraryPlayer.isActive || connectTarget != nil {
+                return
+            }
+            // After a relaunch, snapshots owned by this iPhone are stale unless
+            // they are Connect snapshots that ownership restore can reattach.
+            if snapshot.source != .connect {
+                return
+            }
+        }
+        if owner == myId {
             remoteVisualizer.clear()
         }
         if snapshot.revision != 0 {
@@ -914,6 +990,16 @@ final class AppModel: ObservableObject {
 
     func choosePlaybackDevice(_ deviceId: String) {
         guard session != nil, !syncBusy, !deviceId.isEmpty else { return }
+        // Switching to this iPhone while another device plays the shared
+        // session continues the same Spotify song here.
+        var handoffURI: String? = nil
+        if syncEnabled, deviceId == myDeviceId, let snapshot = playback,
+           snapshot.owner_device_id != myDeviceId,
+           !localPlayer.isActive, !libraryPlayer.isActive, connectTarget == nil,
+           snapshot.status == .playing || snapshot.status == .paused,
+           let uri = snapshot.track?.uri, uri.hasPrefix("spotify:") {
+            handoffURI = uri
+        }
         syncBusy = true
         Task { [weak self] in
             guard let self else { return }
@@ -922,6 +1008,11 @@ final class AppModel: ObservableObject {
                 self.applySyncSettingsResponse(settings)
                 let name = self.devices.first(where: { $0.id == deviceId })?.name ?? "Device"
                 self.showToast("Playback device: \(name)", level: .info)
+                if let handoffURI, settings.sync_enabled,
+                   let myId = self.myDeviceId, deviceId == myId,
+                   settings.playback_device_id == myId {
+                    self.playSpotifyOnPhone(.track(handoffURI))
+                }
             } catch {
                 self.showToast(error.localizedDescription, level: .warn)
             }
@@ -935,6 +1026,7 @@ final class AppModel: ObservableObject {
         syncEnabled = settings.sync_enabled
         playbackDeviceId = settings.playback_device_id
         applySyncConsequences(previousEnabled: oldEnabled, previousDevice: oldDevice)
+        repairMissingPlaybackDeviceIfNeeded()
     }
 
     /// React to sync mode or chosen-device changes: only the chosen device
@@ -1353,7 +1445,7 @@ final class AppModel: ObservableObject {
     private func phoneSpotifyDevice(in devices: [ConnectDevice]) -> ConnectDevice? {
         let phones = devices.filter { device in
             let type = (device.device_type ?? "").lowercased()
-            return !device.is_restricted && type.contains("smartphone")
+            return !device.is_restricted && !type.contains("computer") && type.contains("smartphone")
         }
         guard !phones.isEmpty else { return nil }
         let names = [myDeviceName, UIDevice.current.name]
@@ -1395,11 +1487,38 @@ final class AppModel: ObservableObject {
         startPhonePolling()
     }
 
+    /// Match a Spotify Connect computer device to a signed-in Harmonia desktop.
+    /// Harmonia and its Soloist process use the same device name.
+    private func desktopDevice(for target: ConnectDevice) -> DeviceSummary? {
+        let type = (target.device_type ?? "").lowercased()
+        guard type.contains("computer") else { return nil }
+        let name = target.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !name.isEmpty else { return nil }
+        let desktops = devices.filter { device in
+            let platform = device.platform.lowercased()
+            return platform != "ios" && platform != "android"
+        }
+        if let exact = desktops.first(where: {
+            $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == name
+        }) {
+            return exact
+        }
+        return desktops.first(where: { device in
+            let candidate = device.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard candidate.count >= 3, name.count >= 3 else { return false }
+            return name.contains(candidate) || candidate.contains(name)
+        })
+    }
+
     /// Make this iPhone the chosen playback device and select the official
     /// Spotify app on this iPhone as the Connect target, if Spotify lists it.
     private func ensurePhoneSpotifyTarget() async -> ConnectDevice? {
         guard session != nil else { return nil }
         if let existing = connectTarget { return existing }
+        // Never take over the Connect target while another device is chosen.
+        if syncEnabled, let myId = myDeviceId, let chosen = playbackDeviceId, chosen != myId {
+            return nil
+        }
         guard await claimPhonePlaybackDeviceIfNeeded() else { return nil }
         if let existing = connectTarget { return existing }
         do {
@@ -1421,6 +1540,10 @@ final class AppModel: ObservableObject {
     private func adoptPendingSpotifyTarget() async {
         guard pendingSpotifyAdopt, connectTarget == nil, session != nil,
               !localPlayer.isActive, !libraryPlayer.isActive else { return }
+        if syncEnabled, let myId = myDeviceId, let chosen = playbackDeviceId, chosen != myId {
+            pendingSpotifyAdopt = false
+            return
+        }
         do {
             let response = try await api.connectDevices()
             connectDevices = response.devices
@@ -1436,24 +1559,105 @@ final class AppModel: ObservableObject {
     /// Web API. Works for the official Spotify app on this iPhone as well as
     /// speakers and desktops.
     func handoff(to device: ConnectDevice) async {
+        if let pc = desktopDevice(for: device) {
+            await handOffToDesktop(pc, connectDevice: device)
+            return
+        }
+        let previousTarget = connectTarget
+        if connectTarget?.id != device.id {
+            // Select the target before changing the chosen device: the PC may
+            // send its current Spotify track as soon as it sees the switch, and
+            // that command must go to this target rather than start the phone.
+            activatePhoneSpotifyTarget(device)
+        }
         if syncEnabled, let myId = myDeviceId, let chosen = playbackDeviceId, chosen != myId {
-            guard await claimPhonePlaybackDeviceIfNeeded() else { return }
+            if !(await claimPhonePlaybackDeviceIfNeeded()) {
+                restorePhoneTarget(previousTarget, attempted: device)
+                return
+            }
         }
         do {
             try await api.handoff(deviceId: device.id, play: true)
             localPlayer.stop()
             if libraryPlayer.isActive { libraryPlayer.stop() }
-            activatePhoneSpotifyTarget(device)
             await refreshPhoneState(publish: true, showErrors: false)
             showToast("Playing on \(device.name).", level: .success)
+        } catch {
+            restorePhoneTarget(previousTarget, attempted: device)
+            showToast(error.localizedDescription, level: .warn)
+        }
+    }
+
+    private func restorePhoneTarget(_ previous: ConnectDevice?, attempted: ConnectDevice) {
+        guard connectTarget?.id == attempted.id else { return }
+        if let previous {
+            activatePhoneSpotifyTarget(previous)
+        } else {
+            connectTarget = nil
+            pendingSpotifyAdopt = false
+            phonePollTask?.cancel()
+            phonePollTask = nil
+        }
+    }
+
+    /// Move Spotify playback to a Harmonia desktop's Soloist Connect device.
+    /// The desktop is chosen as the Harmonia playback device and then publishes
+    /// its own Soloist state, so the iPhone must not claim ownership or poll the
+    /// desktop's Connect device as if it were phone playback.
+    private func handOffToDesktop(_ pc: DeviceSummary, connectDevice: ConnectDevice) async {
+        guard pc.online else {
+            showToast("\(pc.name) is offline. Open Harmonia on that PC and try again.", level: .warn)
+            return
+        }
+        if syncEnabled, playbackDeviceId != pc.id {
+            do {
+                let settings = try await api.syncSetDevice(pc.id)
+                applySyncSettingsResponse(settings)
+            } catch {
+                showToast(error.localizedDescription, level: .warn)
+                return
+            }
+        }
+        do {
+            try await api.handoff(deviceId: connectDevice.id, play: true)
+            localPlayer.stop()
+            if libraryPlayer.isActive { libraryPlayer.stop() }
+            if connectTarget != nil {
+                connectTarget = nil
+                pendingSpotifyAdopt = false
+                phonePollTask?.cancel()
+                phonePollTask = nil
+            }
+            didRestoreOwnership = false
+            if let current = playback, current.owner_device_id == myDeviceId {
+                playback = nil
+                refreshVisualizerWatchDemand()
+            }
+            showToast("Playing on \(connectDevice.name).", level: .success)
         } catch {
             showToast(error.localizedDescription, level: .warn)
         }
     }
 
     private func maybeRestorePhoneOwnership() {
+        guard syncEnabled, let myId = myDeviceId else { return }
+        if let chosen = playbackDeviceId, chosen != myId {
+            // Another device is chosen: drop stale phone-owned state and stop
+            // treating this iPhone's Spotify app as the shared player.
+            if connectTarget != nil {
+                connectTarget = nil
+                pendingSpotifyAdopt = false
+                phonePollTask?.cancel()
+                phonePollTask = nil
+            }
+            if let current = playback, current.owner_device_id == myId {
+                playback = nil
+                refreshVisualizerWatchDemand()
+            }
+            return
+        }
         guard !didRestoreOwnership, connectTarget == nil, !localPlayer.isActive, !libraryPlayer.isActive,
-              let myId = myDeviceId, let snapshot = playback,
+              let snapshot = playback,
               snapshot.owner_device_id == myId, snapshot.source == .connect else { return }
         didRestoreOwnership = true
         Task { [weak self] in
@@ -1461,19 +1665,31 @@ final class AppModel: ObservableObject {
             do {
                 let response = try await self.api.connectDevices()
                 self.connectDevices = response.devices
+                guard self.syncEnabled, self.playbackDeviceId == nil || self.playbackDeviceId == myId else {
+                    self.didRestoreOwnership = false
+                    return
+                }
                 if self.connectTarget == nil {
                     let active = self.phoneSpotifyDevice(in: response.devices)
                         ?? response.devices.first(where: {
                             $0.is_active && ($0.device_type ?? "").lowercased().contains("smartphone")
                         })
                     if let active {
-                        self.connectTarget = active
-                        self.startPhonePolling()
+                        self.activatePhoneSpotifyTarget(active)
                         await self.refreshPhoneState(publish: false, showErrors: false)
+                    } else {
+                        // Spotify does not list this iPhone: drop the stale
+                        // snapshot instead of showing fake playback.
+                        self.didRestoreOwnership = false
+                        if let current = self.playback, current.owner_device_id == myId, current.source == .connect {
+                            self.playback = nil
+                            self.refreshVisualizerWatchDemand()
+                        }
                     }
                 }
             } catch {
-                // Ownership restore is best-effort; the remote UI still works.
+                // Retry on the next sync_state; until then the UI stays idle.
+                self.didRestoreOwnership = false
             }
         }
     }
@@ -1494,10 +1710,15 @@ final class AppModel: ObservableObject {
     }
 
     func refreshPhoneState(publish: Bool, showErrors: Bool = false) async {
-        guard connectTarget != nil, let myId = myDeviceId else { return }
+        guard let target = connectTarget, let myId = myDeviceId else { return }
         do {
             let state = try await api.playerState()
-            guard connectTarget != nil else { return }
+            guard connectTarget?.id == target.id else { return }
+            if let active = state.device, active.id != target.id {
+                // Another Spotify device (for example the PC's Soloist) is
+                // active: never publish its state as this iPhone's playback.
+                return
+            }
             let snapshot = snapshotFromConnectState(state, ownerId: myId, ownerName: myDeviceName)
             playback = snapshot
             refreshVisualizerWatchDemand()
@@ -1963,6 +2184,14 @@ final class AppModel: ObservableObject {
     private func handleIncomingCommand(commandId: String, fromDeviceId: String, fromDeviceName: String, command: PlayerCommand) async {
         _ = fromDeviceId
         _ = fromDeviceName
+        if syncEnabled, let myId = myDeviceId, let chosen = playbackDeviceId, chosen != myId {
+            socket.send(.commandResult(
+                commandId: commandId,
+                ok: false,
+                error: "This iPhone is not the chosen playback device."
+            ))
+            return
+        }
         if libraryPlayer.isActive {
             if libraryPlayer.applyRemoteCommand(command) {
                 socket.send(.commandResult(commandId: commandId, ok: true, error: nil))
@@ -2165,13 +2394,13 @@ final class AppModel: ObservableObject {
     }
 
     private var wantsVisualizerWatch: Bool {
-        guard visualizerScreenActive, session != nil, syncEnabled, let myId = myDeviceId,
-              let snapshot = playback, let track = snapshot.track else {
+        guard visualizerScreenActive, session != nil,
+              let remoteId = remotePlaybackDeviceId,
+              let snapshot = playback, let track = snapshot.track,
+              snapshot.owner_device_id == remoteId else {
             return false
         }
-        if track.uri.hasPrefix("library:") { return false }
-        if let chosen = playbackDeviceId, chosen == myId { return false }
-        return !snapshot.owner_device_id.isEmpty && snapshot.owner_device_id != myId
+        return !track.uri.hasPrefix("library:")
     }
 
     private func refreshVisualizerWatchDemand() {

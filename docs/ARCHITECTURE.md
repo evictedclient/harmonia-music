@@ -204,6 +204,10 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
   target executes the command against Soloist or Spotify Connect, publishes a
   new snapshot, and sends `command_result`; the backend relays `command_ack`
   to the controller. Offline targets get an immediate `target_offline` ack.
+  The chosen playback device (`playback_device_id`) is authoritative: the
+  desktop refuses forwarded commands while unsynced or while another device
+  is chosen (except `pause`, a safe backstop on sign-out) and answers with an
+  error result instead of touching Soloist.
 - Settings use a single account document, last write wins by server receive
   time; numeric fields are clamped. Clients adopt `settings_snapshot` unless
   they have a pending local edit.
@@ -215,7 +219,13 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
   `devices_changed`. Revoking a device closes its live sockets, removes any
   visualizer watcher registration and forces the other clients to refresh
   their device list; a desktop that finds its own device missing clears its
-  local session instead of staying in a ghost signed-in state.
+  local session instead of staying in a ghost signed-in state. Signing out a
+  device that is the chosen playback device clears `playback_device_id` and
+  broadcasts `sync_state`; while synced it also stops shared playback and
+  clears an idle snapshot that still names the leaving device (while sync is
+  off only the choice is cleared, and re-enabling sync starts from a clean
+  session). Other clients that still see a missing chosen device fall back to
+  themselves.
 - Visualizer relay: watchers are tracked per account and connection in memory.
   `visualizer_watch` toggles a watcher; aggregate changes are announced with
   `visualizer_watch_state` so the PC starts or stops capture. The desktop only
@@ -260,9 +270,14 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
 - Switching the chosen device from the PC to the iPhone (`sync_set_device`)
   captures the Spotify track Soloist was on and sends a remote `play` command
   to the iPhone after the switch; `sync_set_enabled` does the same when
-  enabling sync with the iPhone already chosen. The iPhone picks that up even
-  when idle (see below), so a Spotify song moves from Soloist to the official
-  Spotify app with no upload.
+  enabling sync with the iPhone already chosen. The desktop also handles a
+  `sync_state` that moves playback away from the PC (for example when the
+  iPhone's **Play from** picker changes the device), sending the playing
+  Spotify track to the newly chosen device once (same device + track within
+  8 seconds is deduplicated). On the iPhone, choosing **This iPhone** while
+  the PC plays captures the shared Spotify track and starts it on the phone,
+  which picks up remote `play` commands even when idle (see below), so a
+  Spotify song moves from Soloist to the official Spotify app with no upload.
 - Server music library: the iPhone uploads audio over `POST /v1/library/tracks`
   (raw body, max 40 MiB, MP3/M4A/MP4/WAV/FLAC). The backend streams the upload
   to `<library_dir>/<account_id>/<id>.<ext>` (default `library` next to the
@@ -286,7 +301,11 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
   `POST /v1/playback/handoff` (`PUT /me/player` transfer) so a phone can move
   the Spotify session between the desktop Soloist (visible as a Connect
   device) and the iPhone's official Spotify app. Spotify Connect keeps the
-  position continuous.
+  position continuous. When the chosen Connect device is a computer that
+  matches a signed-in Harmonia desktop by name, the iPhone selects that PC as
+  the playback device and only sends the Spotify transfer; the PC's Soloist
+  publishes the session, and the phone does not set `connectTarget` or poll
+  the PC's Connect device as its own.
 - To play on the phone without the desktop, the iOS app transfers to the
   iPhone's Connect device and sends `/v1/player/play`, `/pause`, `/next`,
   `/previous`, `/seek`, `/volume`, `/shuffle`, `/repeat`, `/player/queue`.
@@ -294,10 +313,14 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
 - Automatic Spotify on the iPhone: when a Spotify item is tapped on an idle
   iPhone (or a remote `play`/`activate` arrives while the iPhone is the
   chosen device), `AppModel.ensurePhoneSpotifyTarget` claims the phone as
-  playback device, refreshes `/v1/playback/connect-devices`, picks the
-  official Spotify app on this iPhone (an unrestricted `smartphone` device
-  matching the phone name, or the only smartphone), sets it as
-  `connectTarget` and starts playback with `/v1/player/play?device_id`. If
+  playback device (never while another device is chosen), refreshes
+  `/v1/playback/connect-devices`, picks the official Spotify app on this
+  iPhone (an unrestricted `smartphone` device matching the phone name, or
+  the only smartphone), sets it as `connectTarget` and starts playback with
+  `/v1/player/play?device_id`. Phone polling ignores Spotify state whose
+  active device id differs from `connectTarget`, and stale phone-owned
+  snapshots restored after a relaunch are dropped when no phone Connect
+  device exists. If
   Spotify does not list the phone yet, the app opens `spotify:<type>:<id>`
   through the `spotify` URL scheme (`LSApplicationQueriesSchemes`) and adopts
   the phone's Connect device on the next foreground (`pendingSpotifyAdopt`)

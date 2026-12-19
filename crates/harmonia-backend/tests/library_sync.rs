@@ -872,3 +872,151 @@ async fn sync_mode_and_playback_device_gate_shared_playback() {
     let _ = ws_phone.close(None).await;
     server.abort();
 }
+
+#[tokio::test]
+async fn revoking_chosen_idle_device_clears_choice_and_stale_snapshot() {
+    let ctx = setup().await;
+    let account_id = create_account(&ctx).await;
+    let desktop = create_device(&ctx, &account_id, "Studio PC", Platform::Windows).await;
+    let phone = create_device(&ctx, &account_id, "iPhone", Platform::Ios).await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_router = ctx.router.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            server_router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    let mut ws_desktop = connect_ws(addr, &desktop.access_token).await;
+    drain_hello_sync(&mut ws_desktop).await;
+    let mut ws_phone = connect_ws(addr, &phone.access_token).await;
+    drain_hello_sync(&mut ws_phone).await;
+    recv_until(&mut ws_desktop, "device_online", |m| {
+        matches!(m, ServerMessage::DeviceOnline { .. })
+    })
+    .await;
+
+    // Pick the phone while nothing is playing.
+    let (status, _, body) = call(
+        &ctx,
+        Method::PUT,
+        "/v1/sync/device",
+        Some(&desktop.access_token),
+        Some("application/json"),
+        &[],
+        serde_json::to_vec(&json!({ "device_id": phone.device.id })).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    for (ws, who) in [(&mut ws_desktop, "desktop"), (&mut ws_phone, "phone")] {
+        match recv_until(ws, "sync_state chosen phone", |m| {
+            matches!(m, ServerMessage::SyncState { .. })
+        })
+        .await
+        {
+            ServerMessage::SyncState {
+                playback_device_id, ..
+            } => {
+                assert_eq!(
+                    playback_device_id.as_deref(),
+                    Some(phone.device.id.as_str()),
+                    "{who}"
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    // Phone publishes an idle snapshot, so the stored session names it as owner.
+    let mut idle = sample_snapshot();
+    idle.status = PlaybackStatus::Idle;
+    idle.track = None;
+    send_client(
+        &mut ws_phone,
+        &ClientMessage::PlaybackState { snapshot: idle },
+    )
+    .await;
+    match recv_until(&mut ws_desktop, "phone idle snapshot", |m| {
+        matches!(m, ServerMessage::PlaybackSnapshot { .. })
+    })
+    .await
+    {
+        ServerMessage::PlaybackSnapshot { snapshot } => {
+            assert_eq!(snapshot.owner_device_id, phone.device.id);
+            assert_eq!(snapshot.status, PlaybackStatus::Idle);
+            assert_eq!(snapshot.revision, 1);
+        }
+        _ => unreachable!(),
+    }
+
+    // Phone signs out while chosen and idle: the stale session and choice clear.
+    let (status, _, body) = call(
+        &ctx,
+        Method::POST,
+        "/v1/logout",
+        Some(&phone.access_token),
+        None,
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    match recv_until(&mut ws_desktop, "cleared idle snapshot", |m| {
+        matches!(m, ServerMessage::PlaybackSnapshot { .. })
+    })
+    .await
+    {
+        ServerMessage::PlaybackSnapshot { snapshot } => {
+            assert_eq!(snapshot.status, PlaybackStatus::Idle);
+            assert!(snapshot.track.is_none());
+            assert!(snapshot.owner_device_id.is_empty());
+            assert_eq!(snapshot.revision, 2);
+        }
+        _ => unreachable!(),
+    }
+    match recv_until(&mut ws_desktop, "sync_state after chosen device left", |m| {
+        matches!(m, ServerMessage::SyncState { .. })
+    })
+    .await
+    {
+        ServerMessage::SyncState {
+            sync_enabled,
+            playback_device_id,
+            playback,
+            ..
+        } => {
+            assert!(sync_enabled);
+            assert!(playback_device_id.is_none());
+            assert!(playback.map(|s| s.track.is_none()).unwrap_or(true));
+        }
+        _ => unreachable!(),
+    }
+
+    // The remaining PC can publish again and is adopted as the chosen device.
+    send_client(
+        &mut ws_desktop,
+        &ClientMessage::PlaybackState {
+            snapshot: sample_snapshot(),
+        },
+    )
+    .await;
+    let tablet = create_device(&ctx, &account_id, "iPad", Platform::Ios).await;
+    let mut ws_tablet = connect_ws(addr, &tablet.access_token).await;
+    let (revision, enabled, chosen) = drain_hello_sync(&mut ws_tablet).await;
+    assert!(enabled);
+    assert_eq!(revision, 3);
+    assert_eq!(chosen.as_deref(), Some(desktop.device.id.as_str()));
+
+    let _ = ws_desktop.close(None).await;
+    let _ = ws_tablet.close(None).await;
+    server.abort();
+}

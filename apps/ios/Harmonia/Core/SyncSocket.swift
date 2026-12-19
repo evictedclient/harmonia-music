@@ -11,6 +11,7 @@ final class SyncSocket {
     private var socket: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
+    private var sendChain: Task<Void, Never>?
     private var generation: Int = 0
     private var reportedConnected = false
 
@@ -62,8 +63,10 @@ final class SyncSocket {
     private func teardown() {
         receiveTask?.cancel()
         pingTask?.cancel()
+        sendChain?.cancel()
         receiveTask = nil
         pingTask = nil
+        sendChain = nil
         if let socket {
             socket.cancel(with: .normalClosure, reason: nil)
         }
@@ -79,11 +82,16 @@ final class SyncSocket {
             return
         }
         guard let text = String(data: data, encoding: .utf8) else { return }
-        Task { [weak self] in
+        // Sends must keep their order (for example Play followed by queue
+        // adds), so each frame waits for the previous frame on this socket.
+        let previous = sendChain
+        sendChain = Task { [weak self] in
+            _ = await previous?.value
+            guard !Task.isCancelled, let self, self.socket === socket else { return }
             do {
                 try await socket.send(.string(text))
             } catch {
-                self?.handleFailure(task: socket)
+                self.handleFailure(task: socket)
             }
         }
     }

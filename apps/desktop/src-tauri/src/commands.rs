@@ -410,14 +410,19 @@ pub async fn player_command(
 // Sync mode and chosen playback device
 // ---------------------------------------------------------------------------
 
-/// The Spotify URI Soloist is on right now (playing or paused), if any.
-fn local_spotify_track(state: &Arc<HostState>) -> Option<String> {
+/// The Spotify URI Soloist is on right now, if any. With `playing_only`, a
+/// paused or idle track is not returned.
+pub(crate) fn local_spotify_track(
+    state: &Arc<HostState>,
+    playing_only: bool,
+) -> Option<String> {
     let snapshot = state
         .local_playback
         .lock()
         .expect("local playback lock poisoned")
         .clone()?;
-    if snapshot.status == harmonia_protocol::PlaybackStatus::Idle {
+    let idle = snapshot.status == harmonia_protocol::PlaybackStatus::Idle;
+    if idle || (playing_only && snapshot.status != harmonia_protocol::PlaybackStatus::Playing) {
         return None;
     }
     snapshot
@@ -426,15 +431,36 @@ fn local_spotify_track(state: &Arc<HostState>) -> Option<String> {
         .filter(|uri| uri.starts_with("spotify:"))
 }
 
-/// Ask another signed-in device to start a song this PC was playing, so a
-/// Spotify track moves from Soloist to the iPhone with no upload.
-fn send_play_to_device(state: &Arc<HostState>, device_id: &str, uri: Option<String>) {
+/// Ask another signed-in device to start the Spotify song this PC was playing,
+/// so the song continues when the playback device changes. Both the Tauri
+/// command and the `SyncState` broadcast can report the same switch, so a
+/// repeat for the same device and track within a few seconds is skipped.
+pub(crate) fn handoff_spotify_to_device(
+    state: &Arc<HostState>,
+    device_id: &str,
+    uri: Option<String>,
+) {
     let Some(uri) = uri else { return };
-    let _ = state.send_ws(ClientMessage::RemoteCommand {
+    if state.local_device_id().as_deref() == Some(device_id) {
+        return;
+    }
+    let now = crate::state::now_ms();
+    let mut last = state.last_handoff.lock().expect("handoff lock poisoned");
+    if let Some((prev_device, prev_uri, prev_at)) = last.as_ref() {
+        if prev_device == device_id && prev_uri == &uri && now.saturating_sub(*prev_at) < 8_000 {
+            return;
+        }
+    }
+    let sent = state.send_ws(ClientMessage::RemoteCommand {
         target_device_id: Some(device_id.to_string()),
         command_id: uuid::Uuid::new_v4().to_string(),
-        command: PlayerCommand::Play { uri: Some(uri) },
+        command: PlayerCommand::Play { uri: Some(uri.clone()) },
     });
+    // Only remember a handoff that was actually sent, so a dropped frame can be
+    // retried on the next switch.
+    if sent {
+        *last = Some((device_id.to_string(), uri, now));
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -445,7 +471,7 @@ pub async fn sync_set_enabled(
 ) -> Result<harmonia_protocol::SyncSettings, BridgeError> {
     let state = host(&state);
     let handoff_uri = if enabled && !state.sync_enabled() && state.local_playback_visible() {
-        local_spotify_track(&state)
+        local_spotify_track(&state, false)
     } else {
         None
     };
@@ -461,9 +487,7 @@ pub async fn sync_set_enabled(
     backend::apply_sync_settings(&app, &state, settings.clone()).await;
     if settings.sync_enabled {
         if let Some(chosen) = settings.playback_device_id.as_deref() {
-            if state.local_device_id().as_deref() != Some(chosen) {
-                send_play_to_device(&state, chosen, handoff_uri);
-            }
+            handoff_spotify_to_device(&state, chosen, handoff_uri);
         }
     }
     Ok(settings)
@@ -478,7 +502,7 @@ pub async fn sync_set_device(
     let state = host(&state);
     let device_id = validate_token_id(&device_id, "playback device")?;
     let handoff_uri = if state.local_playback_visible() {
-        local_spotify_track(&state)
+        local_spotify_track(&state, false)
     } else {
         None
     };
@@ -492,8 +516,8 @@ pub async fn sync_set_device(
     )
     .await?;
     backend::apply_sync_settings(&app, &state, settings.clone()).await;
-    if settings.sync_enabled && state.local_device_id().as_deref() != Some(device_id.as_str()) {
-        send_play_to_device(&state, &device_id, handoff_uri);
+    if settings.sync_enabled {
+        handoff_spotify_to_device(&state, &device_id, handoff_uri);
     }
     Ok(settings)
 }

@@ -205,6 +205,10 @@ pub struct HostState {
     /// Latest locally owned Soloist snapshot, kept while another device plays.
     pub local_playback: Mutex<Option<PlaybackSnapshot>>,
     pub sync: Mutex<SyncRuntime>,
+    /// Last automatic Spotify handoff: (device id, track URI, sent at ms).
+    /// Both the Tauri command and the `SyncState` broadcast can report the same
+    /// device switch, so repeats for the same device and track are skipped.
+    pub last_handoff: Mutex<Option<(String, String, i64)>>,
     pub devices: Mutex<Vec<DeviceSummary>>,
     pub soloist: tokio::sync::Mutex<SoloistRuntime>,
     /// PID of the Soloist process Harmonia started (0 when not running).
@@ -278,6 +282,7 @@ impl HostState {
             playback: Mutex::new(None),
             local_playback: Mutex::new(None),
             sync: Mutex::new(SyncRuntime::default()),
+            last_handoff: Mutex::new(None),
             devices: Mutex::new(Vec::new()),
             soloist: tokio::sync::Mutex::new(SoloistRuntime {
                 generation: 0,
@@ -538,6 +543,7 @@ impl HostState {
 
     pub fn reset_sync_state(&self) {
         *self.sync.lock().expect("sync lock poisoned") = SyncRuntime::default();
+        *self.last_handoff.lock().expect("handoff lock poisoned") = None;
         *self
             .local_playback
             .lock()
@@ -567,6 +573,10 @@ impl HostState {
             if let Some(chosen) = sync.playback_device_id.as_deref() {
                 if local_id.as_deref() == Some(chosen) {
                     // This PC is the chosen playback device; Soloist is the source.
+                    return;
+                }
+                if !snapshot.owner_device_id.is_empty() && snapshot.owner_device_id != chosen {
+                    // Ignore stale snapshots from a device that is no longer chosen.
                     return;
                 }
             }
