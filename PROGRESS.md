@@ -49,6 +49,18 @@ Updated: 2026-12-19
   `cargo check --locked -p harmonia-desktop` and desktop `npm run build`
   passed. Swift compile is verified by the macOS tag CI run; not run on a
   device or simulator. No backend source changes; live backend stays 0.3.0.
+- Release v0.4.3 (tag on `61dbea4`, iOS build 16): runs Windows
+  `50511933992`, iOS `50511934017`, backend tag `50511934036`, main CI
+  `50511931379` and main backend `50511931445` all passed. Six assets verified
+  (all HTTP 200): `Harmonia-0.4.3-unsigned.ipa` 2,677,682 bytes SHA-256
+  `863f4db8…24a37e` (`Info.plist` 0.4.3 build 16, `unzip -t` clean), installer
+  `Harmonia_0.4.3_x64-setup.exe` 5,245,110 bytes SHA-256 `84148951…0dff0d`,
+  `.sig` 436 bytes, `latest.json` 904 bytes (version 0.4.3, URL and signature
+  match the uploaded `.sig`), portable zip 7,872,006 bytes SHA-256
+  `b51c2c93…4a3c61`, `Harmonia.exe` 21,739,520 bytes SHA-256
+  `1a9db406…db4c6`. `/releases/latest` resolves to `v0.4.3`; release notes
+  rewritten. Live backend stays 0.3.0 (`/v1/meta`); the v0.4.2 backend fix is
+  still in source only and not deployed.
 - Audit: one `freebuff-auditor` pass over the v0.4.3 changes; applied fixes:
   always re-PUT `/v1/sync/device` when opening Spotify, block Soloist start
   while another device is chosen in sync mode, generation-check Soloist start
@@ -57,6 +69,9 @@ Updated: 2026-12-19
   add the PC → iPhone background caveat to docs. Left as known limits: iOS
   background cannot receive the handoff command or launch Spotify; no live
   iPhone/Spotify test.
+- Not tested live: physical iPhone flows (Spotify deep links, Soloist
+  stop/restart on Play-from switches, unsynced step-aside/reclaim, PC → iPhone
+  handoff while the app is active) and the desktop auto-update to v0.4.3.
 
 ## Release v0.4.2 — sync bug fixes across backend, desktop and iPhone (superseded by v0.4.3)
 
