@@ -47,11 +47,16 @@ the system design.
 ## Downloads
 
 Latest release: <https://github.com/evictedclient/harmonia-music/releases/latest>
-(`v0.4.1`). `v0.4.1` makes Spotify songs play on the iPhone with no upload:
-tapping a Spotify song, album, playlist or artist on an idle iPhone starts it
-in the official Spotify app on the iPhone through Spotify Connect, choosing
-the iPhone as the playback device on the PC hands the current Soloist song
-over, and the iPhone takes control again when you return to Harmonia. `v0.4.0`
+(`v0.4.2`). `v0.4.2` fixes sync bugs across the backend, Windows app and
+iPhone app: a revoked chosen device clears cleanly, stale remote commands and
+stale snapshots are ignored, switching playback from the iPhone continues the
+current Spotify song on the newly chosen device, and phone → PC handoff
+selects the PC instead of treating its Soloist device as the iPhone's player.
+`v0.4.1` makes Spotify songs play on the iPhone with no upload: tapping a
+Spotify song, album, playlist or artist on an idle iPhone starts it in the
+official Spotify app on the iPhone through Spotify Connect, choosing the
+iPhone as the playback device on the PC hands the current Soloist song over,
+and the iPhone takes control again when you return to Harmonia. `v0.4.0`
 introduced this and `v0.4.1` fixes audit findings (phone-only target selection,
 remote play acknowledgement, episodes, idle Add to queue, unsynced copy).
 Earlier, `v0.3.2` fixed desktop media keys, lowered baked visualizer memory,

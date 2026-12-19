@@ -1,8 +1,90 @@
 # Harmonia — progress
 
-Updated: 2026-12-18
+Updated: 2026-12-19
 
-## Release v0.4.1 — Spotify songs on the iPhone with no upload (latest)
+## Release v0.4.2 — sync bug fixes across backend, desktop and iPhone (latest)
+
+- Sync fixes (tag `v0.4.2` on `3e4b0b4`, latest, iOS build 15):
+  - Backend (`ws.rs` `stop_playback_after_device_leave`): signing out or
+    revoking a device now always clears `playback_device_id` when it was the
+    chosen device (even when sync is off), updates the hub cache and
+    broadcasts `sync_state`; while synced it still pauses/clears shared
+    playback and now also replaces a stale idle snapshot owned by the leaving
+    device. New integration test
+    `revoking_chosen_idle_device_clears_choice_and_stale_snapshot` covers
+    chosen-while-idle revocation, snapshot cleanup, and the remaining PC
+    publishing again (revision 3).
+  - Desktop (`backend.rs`, `commands.rs`, `state.rs`): the forwarded
+    `PlaybackCommand` handler refuses commands while unsynced or while another
+    device is chosen (Pause stays allowed as a sign-out backstop) and replies
+    with an error `CommandResult` instead of touching Soloist; `SyncState`
+    transitions that move playback away from this PC (for example from the
+    iPhone's Play-from picker) hand off the playing Spotify track to the new
+    device, deduplicated with the `sync_set_device` / `sync_set_enabled`
+    sends via `last_handoff` (device + URI within 8 s); the dedupe entry is
+    only recorded when the frame was sent; `update_playback_remote` ignores
+    snapshots from a device that is not the chosen one; `DevicesChanged` falls
+    back to this PC when the chosen device was revoked (client-side recovery
+    for the live 0.3.0 backend).
+  - iPhone (`AppModel.swift`, `SyncSocket.swift`): routing (`activeRoute`,
+    `isRemoteOwner`, `ownerLabel`, `wantsVisualizerWatch`) now follows the
+    chosen playback device instead of a stale snapshot owner; tapping a
+    Spotify song while the PC is chosen sends it to the PC, and choosing This
+    iPhone while the PC plays continues the same Spotify song via
+    `playSpotifyOnPhone`; `applyRemoteSnapshot` ignores other-owned snapshots
+    while this iPhone is chosen (clearing a stale one), ignores own echoes
+    while local/library/Connect playback is live, and drops stale phone-owned
+    snapshots after relaunch; `maybeRestorePhoneOwnership` respects the chosen
+    device, retries after fetch errors and clears a stale Connect snapshot
+    when Spotify does not list the phone; `refreshPhoneState` ignores player
+    state whose active Connect device is not `connectTarget`;
+    `ensurePhoneSpotifyTarget` / `adoptPendingSpotifyTarget` never steal the
+    chosen device from another device; `handleIncomingCommand` rejects
+    commands while this iPhone is not chosen; `handoff(to:)` matches a
+    computer Connect device to a signed-in Harmonia desktop by name, chooses
+    that PC and transfers Spotify to Soloist without setting
+    `connectTarget`/polling (and activates the target before claiming the
+    phone for speaker handoffs, restoring it on failure); `applyDevices` /
+    SyncState repair a chosen device that disappeared; `SyncSocket.send`
+    serializes frames on a per-socket chain so Play + queue adds keep their
+    order.
+  - Docs: `docs/USAGE.md` and `docs/ARCHITECTURE.md` corrected (Spotify tap
+    while PC chosen, This iPhone continues the song, phone → PC handoff,
+    revoked chosen device cleanup).
+- Version bumped to 0.4.2 (iOS build 15) across Cargo workspace/lockfile,
+  desktop package/lockfile, `tauri.conf.json`, UI version/fixtures, iOS
+  `project.yml` and the iOS version fallback.
+- Checks after the edits: `cargo test --locked -p harmonia-backend --test
+  integration --test library_sync` (16 + 3 passed), `cargo test --locked
+  -p harmonia-desktop` (11 passed), `cargo check --locked -p harmonia-desktop`
+  (after the version bump) and desktop `npm run build` passed.
+  `cargo fmt --check` reports pre-existing formatting diffs across the repo,
+  not fixed here. Swift compiled on the macOS tag run `50505827997`; it was
+  not run on a device or simulator.
+- Release v0.4.2 (tag on `3e4b0b4`, latest, iOS build 15): runs Windows
+  `50505827991`, iOS `50505827997`, backend tag `50505827987`, main CI
+  `50505824784` and main backend `50505824746` all passed. Six assets verified
+  (all HTTP 200): `Harmonia-0.4.2-unsigned.ipa` 2,757,580 bytes SHA-256
+  `d5786f87…5212f3` (`Info.plist` 0.4.2 build 15, `unzip -t` clean),
+  installer `Harmonia_0.4.2_x64-setup.exe` 5,215,514 bytes SHA-256
+  `0d82cc79…02147b`, `.sig` 436 bytes, `latest.json` 904 bytes (version 0.4.2,
+  URL and signature match the uploaded `.sig`), portable zip 7,832,200 bytes
+  and `Harmonia.exe` 21,647,360 bytes SHA-256 `5f28165f…bd01a1`.
+  `/releases/latest` resolves to `v0.4.2`; release notes rewritten. Live
+  backend stays 0.3.0 (`/v1/meta`); the backend fix is in source only and
+  takes effect when the backend is redeployed (not deployed here).
+- Audit: one `freebuff-auditor` pass over the v0.4.2 changes recommended
+  clearing stale opposite-owner snapshots on iPhone, avoiding a race between
+  phone speaker handoff and the PC auto-handoff, narrowing the idle-snapshot
+  doc claim, and only recording sent handoffs; all were applied. Known
+  limits: the backend fix is not live until deploy; desktop Connect matching
+  uses the shared Harmonia/Soloist device name.
+- Not tested live: physical iPhone flows (Spotify tap while PC chosen, This
+  iPhone continuation, phone → speaker/PC handoff, relaunch restore),
+  two-device PC + iPhone sync on real Spotify accounts, and the desktop
+  auto-update to v0.4.2.
+
+## Release v0.4.1 — Spotify songs on the iPhone with no upload (superseded by v0.4.2)
 
 - Feature (v0.4.0, tag `v0.4.0` on `c489200`, superseded by v0.4.1): Spotify
   songs now play on the iPhone through the official Spotify app via Spotify
