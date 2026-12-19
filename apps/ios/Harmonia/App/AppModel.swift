@@ -1348,10 +1348,12 @@ final class AppModel: ObservableObject {
     }
 
     /// The official Spotify app running on this iPhone, if Spotify lists it.
+    /// Only phone devices are considered; a name match wins, and one phone
+    /// device is used when the name differs between Harmonia and Spotify.
     private func phoneSpotifyDevice(in devices: [ConnectDevice]) -> ConnectDevice? {
         let phones = devices.filter { device in
             let type = (device.device_type ?? "").lowercased()
-            return !device.is_restricted && (type.contains("smartphone") || type.contains("tablet"))
+            return !device.is_restricted && type.contains("smartphone")
         }
         guard !phones.isEmpty else { return nil }
         let names = [myDeviceName, UIDevice.current.name]
@@ -1371,6 +1373,28 @@ final class AppModel: ObservableObject {
         return phones.count == 1 ? phones[0] : nil
     }
 
+    /// Make a Connect device the phone's target and start polling its state.
+    private func activatePhoneSpotifyTarget(_ target: ConnectDevice) {
+        connectTarget = target
+        pendingSpotifyAdopt = false
+        didRestoreOwnership = true
+        phoneUpcoming = []
+        lastPhoneTrackURI = nil
+        connectDevices = connectDevices.map { item in
+            guard item.id == target.id else { return item }
+            return ConnectDevice(
+                id: item.id,
+                name: item.name,
+                device_type: item.device_type,
+                is_active: true,
+                is_private_session: item.is_private_session,
+                is_restricted: item.is_restricted,
+                volume_percent: item.volume_percent
+            )
+        }
+        startPhonePolling()
+    }
+
     /// Make this iPhone the chosen playback device and select the official
     /// Spotify app on this iPhone as the Connect target, if Spotify lists it.
     private func ensurePhoneSpotifyTarget() async -> ConnectDevice? {
@@ -1384,24 +1408,7 @@ final class AppModel: ObservableObject {
             guard let target = phoneSpotifyDevice(in: response.devices) else { return nil }
             if localPlayer.isActive { localPlayer.stop() }
             if libraryPlayer.isActive { libraryPlayer.stop() }
-            connectTarget = target
-            pendingSpotifyAdopt = false
-            didRestoreOwnership = true
-            phoneUpcoming = []
-            lastPhoneTrackURI = nil
-            connectDevices = connectDevices.map { item in
-                guard item.id == target.id else { return item }
-                return ConnectDevice(
-                    id: item.id,
-                    name: item.name,
-                    device_type: item.device_type,
-                    is_active: true,
-                    is_private_session: item.is_private_session,
-                    is_restricted: item.is_restricted,
-                    volume_percent: item.volume_percent
-                )
-            }
-            startPhonePolling()
+            activatePhoneSpotifyTarget(target)
             return target
         } catch {
             showToast(error.localizedDescription, level: .warn)
@@ -1410,6 +1417,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Adopt the official Spotify app after Harmonia opened it for a song.
+    /// This never changes the chosen playback device on its own.
     private func adoptPendingSpotifyTarget() async {
         guard pendingSpotifyAdopt, connectTarget == nil, session != nil,
               !localPlayer.isActive, !libraryPlayer.isActive else { return }
@@ -1417,25 +1425,7 @@ final class AppModel: ObservableObject {
             let response = try await api.connectDevices()
             connectDevices = response.devices
             guard let target = phoneSpotifyDevice(in: response.devices) else { return }
-            pendingSpotifyAdopt = false
-            guard await claimPhonePlaybackDeviceIfNeeded() else { return }
-            connectTarget = target
-            didRestoreOwnership = true
-            phoneUpcoming = []
-            lastPhoneTrackURI = nil
-            connectDevices = connectDevices.map { item in
-                guard item.id == target.id else { return item }
-                return ConnectDevice(
-                    id: item.id,
-                    name: item.name,
-                    device_type: item.device_type,
-                    is_active: true,
-                    is_private_session: item.is_private_session,
-                    is_restricted: item.is_restricted,
-                    volume_percent: item.volume_percent
-                )
-            }
-            startPhonePolling()
+            activatePhoneSpotifyTarget(target)
             await refreshPhoneState(publish: true, showErrors: false)
         } catch {
             // The user can tap the song again; nothing else to clean up.
@@ -1453,28 +1443,8 @@ final class AppModel: ObservableObject {
             try await api.handoff(deviceId: device.id, play: true)
             localPlayer.stop()
             if libraryPlayer.isActive { libraryPlayer.stop() }
-            connectTarget = device
-            pendingSpotifyAdopt = false
-            didRestoreOwnership = true
-            phoneUpcoming = []
-            lastPhoneTrackURI = nil
-            startPhonePolling()
+            activatePhoneSpotifyTarget(device)
             await refreshPhoneState(publish: true, showErrors: false)
-            connectDevices = connectDevices.map { item in
-                var copy = item
-                if copy.id == device.id {
-                    copy = ConnectDevice(
-                        id: copy.id,
-                        name: copy.name,
-                        device_type: copy.device_type,
-                        is_active: true,
-                        is_private_session: copy.is_private_session,
-                        is_restricted: copy.is_restricted,
-                        volume_percent: copy.volume_percent
-                    )
-                }
-                return copy
-            }
             showToast("Playing on \(device.name).", level: .success)
         } catch {
             showToast(error.localizedDescription, level: .warn)
@@ -1491,10 +1461,16 @@ final class AppModel: ObservableObject {
             do {
                 let response = try await self.api.connectDevices()
                 self.connectDevices = response.devices
-                if self.connectTarget == nil, let active = response.devices.first(where: { $0.is_active }) {
-                    self.connectTarget = active
-                    self.startPhonePolling()
-                    await self.refreshPhoneState(publish: false, showErrors: false)
+                if self.connectTarget == nil {
+                    let active = self.phoneSpotifyDevice(in: response.devices)
+                        ?? response.devices.first(where: {
+                            $0.is_active && ($0.device_type ?? "").lowercased().contains("smartphone")
+                        })
+                    if let active {
+                        self.connectTarget = active
+                        self.startPhonePolling()
+                        await self.refreshPhoneState(publish: false, showErrors: false)
+                    }
                 }
             } catch {
                 // Ownership restore is best-effort; the remote UI still works.
@@ -1848,6 +1824,23 @@ final class AppModel: ObservableObject {
         return true
     }
 
+    /// Open the official Spotify app with a URI and wait for iOS to accept it.
+    private func openSpotifyAppAndWait(uri: String) async -> Bool {
+        guard uri.hasPrefix("spotify:"), let url = URL(string: uri),
+              let spotifyApp = URL(string: "spotify://"),
+              UIApplication.shared.canOpenURL(spotifyApp) else { return false }
+        pendingSpotifyAdopt = true
+        let opened = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            UIApplication.shared.open(url) { success in
+                continuation.resume(returning: success)
+            }
+        }
+        if !opened {
+            pendingSpotifyAdopt = false
+        }
+        return opened
+    }
+
     func play(track: Track) {
         switch activeRoute {
         case .local:
@@ -1942,7 +1935,26 @@ final class AppModel: ObservableObject {
             sendRemoteCommand(.addToQueue(uri: track.uri))
             showToast("Added “\(track.title)” to the queue.", level: .info)
         case .none:
-            showToast("Choose a Spotify player in Devices first.", level: .info)
+            addSpotifyToQueueOnPhone(track)
+        }
+    }
+
+    private func addSpotifyToQueueOnPhone(_ track: Track) {
+        guard session != nil else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            guard let target = await self.ensurePhoneSpotifyTarget() else {
+                self.showToast("Start a Spotify song on this iPhone first, then add songs to the queue.", level: .info)
+                return
+            }
+            do {
+                try await self.api.playerQueue(deviceId: target.id, uri: track.uri)
+                self.phoneUpcoming.append(QueueEntry(uid: track.uri, source: "queue", track: track))
+                await self.refreshPhoneState(publish: true, showErrors: false)
+                self.showToast("Added “\(track.title)” to the queue.", level: .success)
+            } catch {
+                self.showToast(error.localizedDescription, level: .warn)
+            }
         }
     }
 
@@ -1988,8 +2000,16 @@ final class AppModel: ObservableObject {
             await executeConnectCommand(commandId: commandId, command: command, deviceId: target.id)
             return
         }
-        if case .play(let uri?) = command, uri.hasPrefix("spotify:"), openSpotifyApp(uri: uri) {
-            socket.send(.commandResult(commandId: commandId, ok: true, error: nil))
+        if case .play(let uri?) = command, uri.hasPrefix("spotify:") {
+            if await openSpotifyAppAndWait(uri: uri) {
+                socket.send(.commandResult(commandId: commandId, ok: true, error: nil))
+            } else {
+                socket.send(.commandResult(
+                    commandId: commandId,
+                    ok: false,
+                    error: "The iPhone could not open Spotify. Open the Spotify app on the iPhone and try again."
+                ))
+            }
             return
         }
         socket.send(.commandResult(commandId: commandId, ok: false, error: "not_playing"))
@@ -2000,7 +2020,7 @@ final class AppModel: ObservableObject {
             switch command {
             case .play(let uri):
                 if let uri {
-                    if uri.contains(":track:") {
+                    if uri.contains(":track:") || uri.contains(":episode:") {
                         try await api.playerPlay(deviceId: deviceId, uris: [uri])
                     } else {
                         try await api.playerPlay(deviceId: deviceId, contextUri: uri)

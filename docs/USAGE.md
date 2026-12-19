@@ -47,18 +47,23 @@ window back instead of starting a second copy.
   Spotify app on the iPhone. Switching back to this PC pauses the iPhone's
   own playback and returns to your Soloist state.
 - **Unsynced**: when you click **Unsync**, each device plays its own music.
-  This PC keeps playing through Soloist and the iPhone can play Spotify songs
-  through the official Spotify app, or its own local and server songs, at the
-  same time. Remote commands and the live visualiser relay are off while
+  This PC keeps playing through Soloist while the iPhone can play its own
+  local files or server songs at the same time. The iPhone can also play
+  Spotify songs in the official Spotify app; Spotify allows only one active
+  stream per account, so starting Spotify on the phone takes over from
+  Soloist. Remote commands and the live visualiser relay are off while
   unsynced.
 - **Spotify songs on the iPhone**: tap any Spotify song, album, playlist or
   artist on the iPhone when nothing is playing there. Harmonia starts it in
   the official Spotify app on the iPhone through Spotify Connect (Spotify
   Premium needed), with no upload and no PC. If Spotify has not listed the
   iPhone yet, Harmonia opens the official Spotify app with the song and takes
-  control when you return. While synced with the PC as the chosen playback
-  device, tapping a song on the iPhone still plays it on the PC; choose
-  **Play from → This iPhone** or unsync to play on the phone.
+  control when you return. From the PC, choosing **Play from → iPhone**
+  starts the current Soloist song in the iPhone's Spotify app when the
+  iPhone is online; if the Spotify app is not listed yet, Harmonia opens it
+  on the iPhone. While synced with the PC as the chosen playback device,
+  tapping a song on the iPhone still plays it on the PC; choose **Play from
+  → This iPhone** (or unsync) to play on the phone.
 - **Harmonia library (server songs)**: on the iPhone open **Library →
   Harmonia library** (or **Devices → Harmonia library**). Tap **Upload songs**
   and pick MP3, M4A, WAV or FLAC files from Files. Each upload is saved on your

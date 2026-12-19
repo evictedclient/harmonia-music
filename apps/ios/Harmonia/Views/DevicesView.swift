@@ -300,7 +300,7 @@ struct DevicesView: View {
                         .foregroundColor(.shell)
                     Text(model.syncEnabled
                          ? "Both devices share one playback session. Choose which device plays it; the other device controls it."
-                         : "This iPhone and your PC can play different songs at the same time.")
+                         : "This iPhone and your PC play independently. Local and server songs play alongside the PC; Spotify plays in the official app on this iPhone (one Spotify stream at a time).")
                         .font(HF.body(13))
                         .foregroundColor(.fog)
                         .lineSpacing(2)
@@ -451,7 +451,7 @@ struct DevicesView: View {
                 Image(systemName: "info.circle")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.fog)
-                Text("Spotify songs you tap on this iPhone start in the official Spotify app on this iPhone automatically (Spotify Premium needed); Harmonia controls it through Spotify Connect and shows an ambient visual because iOS does not allow capturing Spotify audio. Harmonia library songs stream from your server and use visuals baked there; when your PC plays, its live visuals are mirrored here.")
+                Text("Spotify songs you tap on this iPhone start in the official Spotify app on this iPhone automatically (Spotify Premium needed; one Spotify stream at a time); Harmonia controls it through Spotify Connect and shows an ambient visual because iOS does not allow capturing Spotify audio. Harmonia library songs stream from your server and use visuals baked there; when your PC plays, its live visuals are mirrored here.")
                     .font(HF.body(12))
                     .foregroundColor(.fog)
                     .lineSpacing(2.2)

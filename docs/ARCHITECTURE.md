@@ -253,7 +253,10 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
   its own state; the old device pauses (desktop pauses Soloist; iPhone stops
   its own players). While unsynced, the backend ignores `playback_state`,
   answers `remote_command` with `sync_disabled` and does not relay live
-  visualizer frames; each device plays its own music.
+  visualizer frames; each device plays its own music. Spotify allows one
+  active stream per account, so starting Spotify on the phone replaces
+  Soloist playback; local and server songs on the phone can still play
+  alongside Soloist.
 - Switching the chosen device from the PC to the iPhone (`sync_set_device`)
   captures the Spotify track Soloist was on and sends a remote `play` command
   to the iPhone after the switch; `sync_set_enabled` does the same when
@@ -292,12 +295,13 @@ Tokio runtime), keeping the IPA small and buildable on a macOS runner.
   iPhone (or a remote `play`/`activate` arrives while the iPhone is the
   chosen device), `AppModel.ensurePhoneSpotifyTarget` claims the phone as
   playback device, refreshes `/v1/playback/connect-devices`, picks the
-  official Spotify app on this iPhone (`smartphone`/`tablet` device matching
-  the phone name, or the only one), sets it as `connectTarget` and starts
-  playback with `/v1/player/play?device_id`. If Spotify does not list the
-  phone yet, the app opens `spotify:<type>:<id>` through the `spotify` URL
-  scheme (`LSApplicationQueriesSchemes`) and adopts the phone's Connect device
-  on the next foreground (`pendingSpotifyAdopt`). No upload or PC is needed.
+  official Spotify app on this iPhone (an unrestricted `smartphone` device
+  matching the phone name, or the only smartphone), sets it as
+  `connectTarget` and starts playback with `/v1/player/play?device_id`. If
+  Spotify does not list the phone yet, the app opens `spotify:<type>:<id>`
+  through the `spotify` URL scheme (`LSApplicationQueriesSchemes`) and adopts
+  the phone's Connect device on the next foreground (`pendingSpotifyAdopt`)
+  without changing the chosen playback device. No upload or PC is needed.
 - For local files, iOS uses its own AVAudioEngine pipeline; no Spotify or
   backend dependency is needed once signed in/paird for sync.
 

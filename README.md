@@ -17,14 +17,16 @@ all Rust.
   Spotify songs, albums and playlists tapped on the iPhone start in the
   official Spotify app on the iPhone automatically through Spotify Connect
   (Spotify Premium needed), with no upload; choosing the iPhone as the
-  playback device on the PC hands the current Spotify song over the same way.
+  playback device on the PC hands the current Spotify song over the same way
+  (the iPhone must be online).
   Now Playing / Lock Screen / Control Center show the current track metadata
   and cover art for local files, Spotify on the iPhone and PC-owned playback,
   plus track info and controls for server songs, and Now Playing has the same
   LRCLIB lyrics card as the desktop app. Songs uploaded to the server play on the
   iPhone with visualizer frames baked on upload, so visuals work without the
   PC. A Sync / Unsync button on both apps shares one session (with a choice
-  of playback device) or lets each device play different songs.
+  of playback device); when unsynced, the iPhone can play local and server
+  songs alongside the PC, while Spotify itself plays on one device at a time.
 - **Backend** — single-binary Axum + SQLite service that brokers Spotify OAuth,
   encrypts tokens at rest, pairs devices by QR, syncs playback state, settings,
   queues and history over WebSockets, and proxies Connect controls. Runs on a
